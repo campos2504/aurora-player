@@ -36,7 +36,7 @@ impl Aurora {
             return;
         }
         // Durante a varredura completa, os eventos esperam (ela já vai trazer o estado novo).
-        if self.scan.is_some() || self.watch.busy {
+        if self.store.scan.is_some() || self.watch.busy {
             return;
         }
         let Some(changes) = self.watch.watcher.as_mut().and_then(|w| w.poll(watch::DEBOUNCE)) else { return };
@@ -66,7 +66,7 @@ impl Aurora {
     }
 
     fn start_incremental_update(&mut self, changes: ChangeSet, cx: &mut Context<Self>) {
-        let relevant = watch::relevant_tracks(&self.library.tracks, &changes);
+        let relevant = watch::relevant_tracks(&self.store.library.tracks, &changes);
         let roots = self.st.folders.clone();
         self.watch.busy = true;
         let task = cx
@@ -79,7 +79,7 @@ impl Aurora {
                 if update.full_rescan {
                     app.start_scan(cx);
                 } else if !update.is_empty() {
-                    let lib = &app.library;
+                    let lib = &app.store.library;
                     let msg = update.summary(&|p| lib.by_path.contains_key(p));
                     app.apply_library_update(update, cx);
                     app.notify_toast(msg);
@@ -94,7 +94,7 @@ impl Aurora {
     pub(super) fn apply_library_update(&mut self, update: Update, cx: &mut Context<Self>) {
         let renames: HashMap<PathBuf, PathBuf> = update.renames.iter().cloned().collect();
         watch::migrate_state(&mut self.st, &update.renames);
-        let old_paths: Vec<PathBuf> = self.library.tracks.iter().map(|t| t.path.clone()).collect();
+        let old_paths: Vec<PathBuf> = self.store.library.tracks.iter().map(|t| t.path.clone()).collect();
         let selected: HashSet<PathBuf> = if self.page == Page::Queue {
             HashSet::new()
         } else {
@@ -110,17 +110,18 @@ impl Aurora {
             }?;
             Some(lib.tracks[*first].path.clone())
         };
-        let page_anchor = anchor(self.page, &self.library);
+        let page_anchor = anchor(self.page, &self.store.library);
         let folder_path = |p: Page, lib: &Library| match p {
             Page::Folder(i) => lib.folders.get(i).map(|f| f.path.clone()),
             _ => None,
         };
-        let page_folder = folder_path(self.page, &self.library);
+        let page_folder = folder_path(self.page, &self.store.library);
         let history_folders: Vec<Option<PathBuf>> =
-            self.history.iter().map(|&p| folder_path(p, &self.library)).collect();
-        let history_anchors: Vec<Option<PathBuf>> = self.history.iter().map(|&p| anchor(p, &self.library)).collect();
+            self.history.iter().map(|&p| folder_path(p, &self.store.library)).collect();
+        let history_anchors: Vec<Option<PathBuf>> =
+            self.history.iter().map(|&p| anchor(p, &self.store.library)).collect();
 
-        let tracks = watch::merge_update(std::mem::take(&mut self.library.tracks), &update);
+        let tracks = watch::merge_update(std::mem::take(&mut self.store.library.tracks), &update);
         let lib = Library::from_tracks(tracks);
         let follow = |p: &PathBuf| renames.get(p).unwrap_or(p).clone();
         let queue_len = self.playback.queue.items.len();
@@ -157,7 +158,7 @@ impl Aurora {
             .map(|(&p, (a, f))| relocate(p, a.as_ref(), f.as_ref()))
             .collect();
 
-        self.library = lib;
+        self.store.library = lib;
         self.invalidate_rows();
         self.refresh_rows();
         if self.page != Page::Queue {
@@ -165,7 +166,7 @@ impl Aurora {
                 .rows
                 .iter()
                 .enumerate()
-                .filter(|&(_, &t)| selected.contains(&self.library.tracks[t].path))
+                .filter(|&(_, &t)| selected.contains(&self.store.library.tracks[t].path))
                 .map(|(r, _)| RowIx(r))
                 .collect();
             self.selection.set(rows);
@@ -183,8 +184,8 @@ impl Aurora {
         }
         self.mark_dirty();
         self.online_library_replaced(cx);
-        self.request_cache_save();
-        if self.library.tracks.iter().any(|t| !t.analyzed) {
+        self.store.request_cache_save();
+        if self.store.library.tracks.iter().any(|t| !t.analyzed) {
             self.start_analysis(cx);
         }
         cx.notify();

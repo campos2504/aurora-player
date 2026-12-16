@@ -60,7 +60,7 @@ impl Aurora {
         for &item in &self.grid[start..end] {
             let (title, subtitle, cov, round, target, tracks) = match page {
                 Page::Albums => {
-                    let a = &self.library.albums[item];
+                    let a = &self.store.library.albums[item];
                     (
                         a.title.clone(),
                         format!("{}{}", a.artist, a.year.map(|y| format!(" · {y}")).unwrap_or_default()),
@@ -71,7 +71,7 @@ impl Aurora {
                     )
                 }
                 Page::Artists => {
-                    let g = &self.library.artists[item];
+                    let g = &self.store.library.artists[item];
                     (
                         g.name.clone(),
                         plural(g.tracks.len(), "faixa", "faixas"),
@@ -82,7 +82,7 @@ impl Aurora {
                     )
                 }
                 _ => {
-                    let g = &self.library.genres[item];
+                    let g = &self.store.library.genres[item];
                     (
                         g.name.clone(),
                         plural(g.tracks.len(), "faixa", "faixas"),

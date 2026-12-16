@@ -12,8 +12,8 @@ use crate::folders;
 impl Aurora {
     pub fn current_folder(&self) -> Option<usize> {
         match self.page {
-            Page::Folders => (!self.library.folders.is_empty()).then_some(0),
-            Page::Folder(i) => (i < self.library.folders.len()).then_some(i),
+            Page::Folders => (!self.store.library.folders.is_empty()).then_some(0),
+            Page::Folder(i) => (i < self.store.library.folders.len()).then_some(i),
             _ => None,
         }
     }
@@ -21,7 +21,7 @@ impl Aurora {
     pub fn render_folder_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(node) = self.current_folder() else { return self.render_empty(theme, cx) };
         let has_rows = !self.rows.is_empty();
-        let subfolders = (!self.library.folders[node].children.is_empty()).then(|| {
+        let subfolders = (!self.store.library.folders[node].children.is_empty()).then(|| {
             div()
                 .id("subfolders")
                 .px(px(PAD))
@@ -45,7 +45,7 @@ impl Aurora {
 
     /// Capa, trilha clicável, nome, resumo e ações (tocar, aleatório, fila) da pasta inteira.
     fn render_folder_header(&self, node: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let nodes = &self.library.folders;
+        let nodes = &self.store.library.folders;
         let folder = &nodes[node];
         let all = folders::tracks_recursive(nodes, node);
         let subtitle = match folder.children.len() {
@@ -102,7 +102,7 @@ impl Aurora {
 
     /// Trilha da pasta raiz até a atual; as anteriores levam de volta a elas.
     fn render_breadcrumb(&self, node: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let nodes = &self.library.folders;
+        let nodes = &self.store.library.folders;
         let mut crumbs = div().flex().flex_wrap().items_center().gap(px(4.0)).text_size(px(12.0));
         let trail = folders::breadcrumb(nodes, node);
         for (k, &n) in trail.iter().enumerate() {
@@ -129,7 +129,7 @@ impl Aurora {
 
     /// Cartões das subpastas (capa ou ícone, nome e quantidade de faixas).
     fn render_subfolders(&self, node: usize, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let nodes = &self.library.folders;
+        let nodes = &self.store.library.folders;
         let mut cards = div().flex().flex_wrap().gap(px(10.0));
         for &c in &nodes[node].children {
             let child = &nodes[c];

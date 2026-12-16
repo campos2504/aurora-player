@@ -167,8 +167,8 @@ impl Aurora {
 
     /// Ir para o álbum/artista e mostrar o arquivo (só para uma faixa).
     fn menu_navigation_items(&self, track: TrackIx, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let album = self.library.albums.iter().position(|a| a.tracks.contains(&track));
-        let artist = self.library.artists.iter().position(|a| a.tracks.contains(&track));
+        let album = self.store.library.albums.iter().position(|a| a.tracks.contains(&track));
+        let artist = self.store.library.artists.iter().position(|a| a.tracks.contains(&track));
         let path = self.track(track).map(|t| t.file_path().to_path_buf());
         let mut items = Vec::new();
         if let Some(a) = album {

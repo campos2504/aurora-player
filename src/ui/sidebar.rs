@@ -127,7 +127,7 @@ impl Aurora {
 
     /// Rodapé fixo: andamento da varredura (quando há uma) e "Ajustes e pastas".
     fn render_sidebar_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let scan = self.scan.as_ref().map(|p| (p.found.load(Ordering::Relaxed), p.done.load(Ordering::Relaxed)));
+        let scan = self.store.scan.as_ref().map(|p| (p.found.load(Ordering::Relaxed), p.done.load(Ordering::Relaxed)));
         div()
             .flex_none()
             .p(px(10.0))

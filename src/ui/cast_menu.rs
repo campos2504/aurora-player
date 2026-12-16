@@ -109,7 +109,7 @@ impl Aurora {
         if self.cast.session.is_none() {
             return false;
         }
-        let Some(track) = self.library.get(idx).cloned() else { return true };
+        let Some(track) = self.store.library.get(idx).cloned() else { return true };
         // Faixas de CUE (trecho de um arquivo) e DSD precisariam de transcodificação.
         let mime = if track.is_cue() { None } else { content_type(&track.path) };
         let (Some(mime), Some(server)) = (mime, self.cast.server.clone()) else {

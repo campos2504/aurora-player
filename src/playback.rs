@@ -8,7 +8,7 @@ use anyhow::Result;
 
 use crate::audio::{AudioEngine, EngineEvent};
 use crate::formats::Media;
-use crate::library::{Library, TrackIx};
+use crate::library::{Library, TrackIx, TrackRemap};
 use crate::loudness;
 use crate::queue::Queue;
 use crate::state::{Normalization, PersistedState};
@@ -318,6 +318,17 @@ impl<O: Output> Playback<O> {
             Some(idx) => TrackEnd::Play(idx),
             None => TrackEnd::Finished,
         }
+    }
+
+    /// Converte para uma biblioteca nova a fila, a faixa atual e a transição preparada
+    /// (a pré-carregada que sumiu vira falha: a troca acontece normalmente no fim).
+    pub fn remap_tracks(&mut self, map: &TrackRemap) {
+        self.queue.remap(|i| map.get(i));
+        self.now = self.now.take().and_then(|n| map.get(n.track).map(|track| NowPlaying { track, ..n }));
+        self.transition = match self.transition {
+            Some(Transition::Gapless(i)) => Some(map.get(i).map_or(Transition::Failed, Transition::Gapless)),
+            other => other,
+        };
     }
 
     /// "Anterior" deve voltar ao começo da faixa atual (em vez de ir para a anterior).
@@ -638,6 +649,44 @@ mod tests {
         pb.output.stop();
         pb.output.position = Duration::from_secs(10);
         assert!(!pb.should_restart(), "sem faixa carregada não há o que reiniciar");
+    }
+
+    #[test]
+    fn remap_follows_tracks_into_new_library() {
+        let lib = library();
+        let mut pb = playing(&lib, &["a1", "a2", "b1"], 1);
+        pb.output.position = Duration::from_secs(55);
+        pb.plan_transition(&lib, &cfg(0.0));
+        assert_eq!(pb.transition, Some(Transition::Gapless(ix(&lib, "b1"))));
+        pb.now.as_mut().unwrap().counted = true;
+        // Biblioteca nova sem a2 e com uma faixa a mais no começo.
+        let t = |name: &str| Track {
+            path: PathBuf::from(format!("/m/{name}.flac")),
+            title: name.into(),
+            artist: "X".into(),
+            ..Default::default()
+        };
+        let new = Library::from_tracks(vec![t("0"), t("a1"), t("b1")]);
+        let map = new.remap_from(&lib);
+        pb.remap_tracks(&map);
+        assert_eq!(pb.queue.items, vec![ix(&new, "a1"), ix(&new, "b1")]);
+        assert_eq!(pb.now, None, "a faixa atual saiu da biblioteca");
+        assert_eq!(pb.queue.current(), None);
+        // Transição pré-carregada para uma faixa que continua: segue o índice novo.
+        let mut pb = playing(&lib, &["a1", "b1"], 0);
+        pb.output.position = Duration::from_secs(55);
+        pb.plan_transition(&lib, &cfg(0.0));
+        pb.now.as_mut().unwrap().counted = true;
+        pb.remap_tracks(&map);
+        assert_eq!(pb.transition, Some(Transition::Gapless(ix(&new, "b1"))));
+        assert_eq!(pb.now, Some(NowPlaying { track: ix(&new, "a1"), counted: true }));
+        assert_eq!(pb.queue.current(), Some(ix(&new, "a1")));
+        // Pré-carregada que sumiu: vira falha.
+        let mut pb = playing(&lib, &["a1", "a2"], 0);
+        pb.output.position = Duration::from_secs(55);
+        pb.plan_transition(&lib, &cfg(0.0));
+        pb.remap_tracks(&map);
+        assert_eq!(pb.transition, Some(Transition::Failed));
     }
 
     #[test]

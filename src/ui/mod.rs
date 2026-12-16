@@ -30,7 +30,7 @@ mod widgets;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
+use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -41,7 +41,8 @@ use gpui::{
 use crate::audio::{AudioEngine, EngineEvent};
 use crate::dsp::{EQ_BANDS, Spectrum};
 use crate::equalizer::{EqPreset, Equalizer};
-use crate::library::{self, Library, ScanProgress, Track, TrackIx, TrackRemap, fold};
+use crate::library::{self, Library, Track, TrackIx, TrackRemap, fold};
+use crate::library_store::{AnalysisJob, LibraryStore};
 use crate::loudness;
 use crate::lyrics::{self, Lyrics};
 use crate::media::{MediaCommand, SystemMedia};
@@ -204,7 +205,8 @@ pub type DragPayload = (Arc<[RowIx]>, Arc<[TrackIx]>);
 
 pub struct Aurora {
     pub focus: FocusHandle,
-    pub library: Library,
+    /// Biblioteca, varredura, medição de loudness e gravação do cache.
+    pub store: LibraryStore,
     pub st: PersistedState,
     /// Fila, faixa atual, transições, timer de sono e o motor de áudio.
     pub playback: Playback,
@@ -228,7 +230,6 @@ pub struct Aurora {
     pub list_scroll: UniformListScrollHandle,
     pub selection: Selection,
 
-    pub scan: Option<Arc<ScanProgress>>,
     pub drag: Option<Drag>,
     pub seek_preview: Option<f32>,
     pub seek_slot: BoundsSlot,
@@ -255,17 +256,8 @@ pub struct Aurora {
     thumbs_seen: u64,
     /// Linhas e faixas selecionadas, calculadas uma vez por quadro para o arrasto.
     pub drag_payload: Option<DragPayload>,
-    cache_dirty: bool,
-    last_cache_save: Instant,
     dirty: bool,
     last_save: Instant,
-    /// Progresso da medição de loudness em segundo plano (feitas, total).
-    pub analysis: Option<(usize, usize)>,
-    analysis_generation: u64,
-    /// Interrompe os trabalhadores da medição anterior.
-    analysis_cancel: Arc<AtomicBool>,
-    /// O cache da biblioteca ainda está sendo lido (fila salva não pode ser sobrescrita).
-    library_loading: bool,
     _tick: Task<()>,
 }
 
@@ -279,7 +271,6 @@ impl Aurora {
 
         // O cache da biblioteca (dezenas de MB com 50 mil faixas) é lido em segundo plano;
         // a fila salva é restaurada quando ele for aplicado (`replace_library`).
-        let library = Library::default();
         let mut queue = Queue::default();
         queue.shuffle = st.shuffle;
         queue.repeat = st.repeat;
@@ -306,7 +297,7 @@ impl Aurora {
         };
         let mut app = Self {
             focus,
-            library,
+            store: LibraryStore::default(),
             playback: Playback::new(engine, queue),
             eq,
             spectrum: Spectrum::new(64),
@@ -326,7 +317,6 @@ impl Aurora {
             rows_view: None,
             list_scroll: UniformListScrollHandle::new(),
             selection: Selection::default(),
-            scan: None,
             drag: None,
             seek_preview: None,
             seek_slot: Default::default(),
@@ -349,14 +339,8 @@ impl Aurora {
             window_title: String::new(),
             thumbs_seen: 0,
             drag_payload: None,
-            cache_dirty: false,
-            last_cache_save: Instant::now(),
             dirty: false,
             last_save: Instant::now(),
-            analysis: None,
-            analysis_generation: 0,
-            analysis_cancel: Default::default(),
-            library_loading: true,
             st,
             _tick: tick,
         };
@@ -376,7 +360,7 @@ impl Aurora {
         cx.on_app_quit(|app, _| {
             app.flush_pending_tag_writes();
             app.persist();
-            app.flush_cache_save();
+            app.store.flush_cache_save();
             crate::fsutil::flush();
             async {}
         })
@@ -395,10 +379,10 @@ impl Aurora {
         cx.spawn(async move |this, cx| {
             let lib = task.await;
             let _ = this.update(cx, |app, cx| {
-                app.library_loading = false;
+                app.store.loading = false;
                 match lib {
                     // Uma varredura pedida enquanto o cache carregava já trouxe algo mais novo.
-                    Some(lib) if app.library.tracks.is_empty() => app.replace_library(lib, false, cx),
+                    Some(lib) if app.store.library.tracks.is_empty() => app.replace_library(lib, false, cx),
                     _ => app.start_analysis(cx),
                 }
                 if !app.st.folders.is_empty() {
@@ -415,11 +399,11 @@ impl Aurora {
     }
 
     pub fn track(&self, idx: TrackIx) -> Option<&Track> {
-        self.library.get(idx)
+        self.store.library.get(idx)
     }
 
     pub fn current_track(&self) -> Option<&Track> {
-        self.playback.now.as_ref().and_then(|n| self.library.get(n.track))
+        self.playback.now.as_ref().and_then(|n| self.store.library.get(n.track))
     }
 
     pub fn is_playing(&self) -> bool {
@@ -450,7 +434,7 @@ impl Aurora {
 
     fn persist(&mut self) {
         // Antes da biblioteca carregar a fila ainda está vazia: não apaga a fila salva.
-        let queue_pending = self.playback.queue.items.is_empty() && (self.scan.is_some() || self.library_loading);
+        let queue_pending = self.playback.queue.items.is_empty() && (self.store.scan.is_some() || self.store.loading);
         if !queue_pending {
             self.st.last_queue =
                 self.playback.queue.items.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
@@ -458,7 +442,7 @@ impl Aurora {
         }
         self.st.last_position_ms = if self.playback.output.is_loaded() {
             self.position_ms()
-        } else if self.library_loading {
+        } else if self.store.loading {
             self.st.last_position_ms
         } else {
             0
@@ -510,7 +494,7 @@ impl Aurora {
             self.search.text.clone(),
             self.sort.0,
             self.sort.1,
-            self.library.tracks.len()
+            self.store.library.tracks.len()
                 ^ self.st.playlists.len() << 32
                 ^ self.st.favorites.len() << 48
                 ^ self.st.smart_playlists.len() << 40,
@@ -520,7 +504,7 @@ impl Aurora {
         }
         let query = fold(self.search.text.trim());
         let terms: Vec<&str> = query.split_whitespace().collect();
-        let lib = &self.library;
+        let lib = &self.store.library;
         let mut rows: Vec<TrackIx> = self.page_rows(self.page);
         if !terms.is_empty() {
             rows.retain(|&i| terms.iter().all(|term| lib.tracks[i].search_key.contains(term)));
@@ -543,7 +527,7 @@ impl Aurora {
 
     /// Ordena as linhas pela coluna escolhida (a ordem natural fica como está).
     fn sort_rows(&self, rows: &mut [TrackIx]) {
-        let lib = &self.library;
+        let lib = &self.store.library;
         let (key_sort, asc) = self.sort;
         match key_sort {
             SortKey::Natural => {}
@@ -615,7 +599,7 @@ impl Aurora {
         if self.cast_start_track(idx, start, paused, cx) {
             return;
         }
-        let events = self.playback.start_track(&self.library, &self.playback_config(), idx, start, paused);
+        let events = self.playback.start_track(&self.store.library, &self.playback_config(), idx, start, paused);
         self.apply_playback_events(events, cx);
         cx.notify();
     }
@@ -638,7 +622,7 @@ impl Aurora {
 
     /// Atualiza tudo o que depende da faixa atual (UI, letra, mídia do sistema, histórico).
     fn became_current(&mut self, idx: TrackIx, start: Duration, playing: bool, cx: &mut Context<Self>) {
-        let Some(track) = self.library.get(idx).cloned() else { return };
+        let Some(track) = self.store.library.get(idx).cloned() else { return };
         self.playback.set_current(idx);
         self.scrobble_track_started(idx);
         if self.st.dynamic_accent {
@@ -669,7 +653,7 @@ impl Aurora {
 
     /// Ganho de normalização (dB) da faixa, conforme o modo escolhido.
     pub fn gain_for(&self, idx: TrackIx) -> Option<f32> {
-        loudness::normalization_gain(&self.library, self.st.normalization, idx)
+        loudness::normalization_gain(&self.store.library, self.st.normalization, idx)
     }
 
     /// Chame depois de qualquer mudança na fila (descarta a próxima faixa pré-carregada
@@ -720,7 +704,7 @@ impl Aurora {
             self.start_track(idx, Duration::ZERO, false, cx);
         } else {
             self.refresh_rows();
-            let rows = if self.rows.is_empty() { self.library.ixs().collect() } else { self.rows.clone() };
+            let rows = if self.rows.is_empty() { self.store.library.ixs().collect() } else { self.rows.clone() };
             self.play_list(rows, 0, cx);
         }
         cx.notify();
@@ -868,7 +852,7 @@ impl Aurora {
     // ───────────────────────────── fila ─────────────────────────────
 
     pub fn add_to_queue(&mut self, tracks: Vec<TrackIx>, next: bool) {
-        let len = self.library.tracks.len();
+        let len = self.store.library.tracks.len();
         let tracks: Vec<TrackIx> = tracks.into_iter().filter(|i| i.index() < len).collect();
         let n = tracks.len();
         if self.page == Page::Queue {
@@ -1136,7 +1120,7 @@ impl Aurora {
             .tracks
             .iter()
             .map(|p| {
-                let t = self.library.by_path.get(p).map(|&i| &self.library.tracks[i]);
+                let t = self.store.library.by_path.get(p).map(|&i| &self.store.library.tracks[i]);
                 let label = t.map_or_else(
                     || p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
                     |t| format!("{} - {}", t.display_artist(), t.title),
@@ -1177,8 +1161,11 @@ impl Aurora {
                             Ok(tracks) => {
                                 let name =
                                     path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
-                                let missing: Vec<PathBuf> =
-                                    tracks.iter().filter(|p| !app.library.by_path.contains_key(*p)).cloned().collect();
+                                let missing: Vec<PathBuf> = tracks
+                                    .iter()
+                                    .filter(|p| !app.store.library.by_path.contains_key(*p))
+                                    .cloned()
+                                    .collect();
                                 app.st.playlists.push(Playlist { name: name.clone(), tracks });
                                 app.notify_toast(format!("Playlist “{name}” importada"));
                                 // Arquivos fora da biblioteca entram nela para poderem tocar.
@@ -1244,14 +1231,10 @@ impl Aurora {
     }
 
     pub fn start_scan(&mut self, cx: &mut Context<Self>) {
-        if let Some(old) = self.scan.take() {
-            old.cancel.store(true, Ordering::Relaxed);
-        }
+        let progress = self.store.begin_scan();
         let folders = self.st.folders.clone();
         let previous: HashMap<PathBuf, Track> =
-            self.library.tracks.iter().map(|t| (t.path.clone(), t.clone())).collect();
-        let progress = Arc::new(ScanProgress::default());
-        self.scan = Some(progress.clone());
+            self.store.library.tracks.iter().map(|t| (t.path.clone(), t.clone())).collect();
         let task = cx.background_executor().spawn({
             let progress = progress.clone();
             async move {
@@ -1267,8 +1250,7 @@ impl Aurora {
         cx.spawn(async move |this, cx| {
             if let Some(lib) = task.await {
                 let _ = this.update(cx, |app, cx| {
-                    if app.scan.as_ref().is_some_and(|p| Arc::ptr_eq(p, &progress)) {
-                        app.scan = None;
+                    if app.store.finish_scan(&progress) {
                         app.replace_library(lib, true, cx);
                     }
                 });
@@ -1281,37 +1263,29 @@ impl Aurora {
     /// Converte para a biblioteca nova tudo o que guarda índices de faixas (fila, faixa atual,
     /// transição preparada, diálogo de nova playlist) e fecha o menu de contexto.
     fn remap_tracks(&mut self, map: &TrackRemap) {
-        self.playback.queue.remap(|i| map.get(i));
-        self.playback.now = self
-            .playback
-            .now
-            .take()
-            .and_then(|n| map.get(n.track).map(|t| NowPlaying { track: t, counted: n.counted }));
+        self.playback.remap_tracks(map);
         self.menu = None;
         if let Some(Modal { kind: ModalKind::NewPlaylist { tracks }, .. }) = &mut self.modal {
             *tracks = tracks.iter().filter_map(|&i| map.get(i)).collect();
         }
-        self.playback.transition = match self.playback.transition {
-            Some(Transition::Gapless(i)) => Some(map.get(i).map_or(Transition::Failed, Transition::Gapless)),
-            other => other,
-        };
     }
 
     fn replace_library(&mut self, lib: Library, announce: bool, cx: &mut Context<Self>) {
+        let n = lib.tracks.len();
         let had_queue = !self.playback.queue.items.is_empty();
-        self.remap_tracks(&lib.remap_from(&self.library));
+        let remap = self.store.replace(lib);
+        self.remap_tracks(&remap.tracks);
         if !had_queue && self.playback.queue.items.is_empty() {
-            let restored: Vec<TrackIx> = self.st.last_queue.iter().filter_map(|p| lib.ix_of(p)).collect();
+            let restored: Vec<TrackIx> =
+                self.st.last_queue.iter().filter_map(|p| self.store.library.ix_of(p)).collect();
             if !restored.is_empty() {
                 self.playback.queue.restore(restored, self.st.last_index);
             }
         }
         self.selection.clear();
         // Páginas de álbum/artista/gênero: reencontra o mesmo item pelo nome na biblioteca nova.
-        self.page = self.page.remap(&self.library, &lib);
-        self.history = self.history.iter().map(|p| p.remap(&self.library, &lib)).collect();
-        let n = lib.tracks.len();
-        self.library = lib;
+        self.page = self.page.remap(&remap);
+        self.history = self.history.iter().map(|p| p.remap(&remap)).collect();
         self.online_library_replaced(cx);
         self.invalidate_rows();
         self.start_analysis(cx);
@@ -1331,51 +1305,9 @@ impl Aurora {
 
     // ───────────────────────────── loudness ─────────────────────────────
 
-    /// Mede, em segundo plano e aos poucos, a loudness das faixas sem tag ReplayGain.
     pub fn start_analysis(&mut self, cx: &mut Context<Self>) {
-        self.analysis_generation += 1;
-        self.analysis_cancel.store(true, Ordering::Relaxed);
-        let generation = self.analysis_generation;
-        let mut pending = Vec::new();
-        for t in &mut self.library.tracks {
-            if t.analyzed {
-                continue;
-            }
-            if t.replay_gain_db.is_some() {
-                t.analyzed = true;
-            } else {
-                pending.push((t.path.clone(), t.media()));
-            }
-        }
-        if pending.is_empty() {
-            self.analysis = None;
-            return;
-        }
-        let total = pending.len();
-        self.analysis = Some((0, total));
-
-        // Poucos trabalhadores puxando de uma fila comum: nenhum espera pelo mais lento de um
-        // lote, e sobra pelo menos um núcleo para a interface e o áudio.
-        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 4);
-        let pending = Arc::new(pending);
-        let next = Arc::new(AtomicUsize::new(0));
-        let cancel = Arc::new(AtomicBool::new(false));
-        self.analysis_cancel = cancel.clone();
-        let (tx, rx) = std::sync::mpsc::channel();
-        for _ in 0..workers.min(total) {
-            let (pending, next, cancel, tx) = (pending.clone(), next.clone(), cancel.clone(), tx.clone());
-            let _ = std::thread::Builder::new().name("loudness".into()).spawn(move || {
-                while !cancel.load(Ordering::Relaxed) {
-                    let Some((path, media)) = pending.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                    let m = loudness::analyze(media.clone());
-                    if tx.send((path.clone(), m)).is_err() {
-                        break;
-                    }
-                }
-            });
-        }
-        drop(tx);
-
+        let Some(job) = self.store.start_analysis() else { return };
+        let AnalysisJob { generation, total, results: rx, cancel } = job;
         cx.spawn(async move |this, cx| {
             let mut done = 0;
             loop {
@@ -1391,26 +1323,12 @@ impl Aurora {
                 done += results.len();
                 let keep_going = this
                     .update(cx, |app, cx| {
-                        if app.analysis_generation != generation {
+                        if !app.store.is_current_analysis(generation) {
                             return false;
                         }
-                        if !results.is_empty() {
-                            for (path, m) in results {
-                                if let Some(&i) = app.library.by_path.get(&path) {
-                                    let t = &mut app.library.tracks[i];
-                                    t.analyzed = true;
-                                    if let Some(m) = m {
-                                        t.loudness_lufs = Some(m.lufs);
-                                        t.peak = Some(m.peak);
-                                    }
-                                }
-                            }
-                            app.analysis = Some((done, total));
-                            app.request_cache_save();
-                        }
+                        app.store.apply_measurements(results, done, total);
                         if finished {
-                            app.analysis = None;
-                            app.flush_cache_save();
+                            app.store.finish_analysis();
                             cx.notify();
                         }
                         true
@@ -1424,22 +1342,6 @@ impl Aurora {
             }
         })
         .detach();
-    }
-
-    /// Marca o cache da biblioteca para ser gravado. As gravações são agrupadas (no máximo
-    /// uma por minuto): com 50 mil faixas o cache tem ~30 MB e gravar a cada lote de
-    /// análise significava gigabytes escritos e travadas na interface.
-    pub fn request_cache_save(&mut self) {
-        self.cache_dirty = true;
-    }
-
-    /// Grava agora se houver mudanças pendentes (fim de análise, fim das capas, ao sair).
-    pub fn flush_cache_save(&mut self) {
-        if self.cache_dirty && self.scan.is_none() && !self.library_loading {
-            self.cache_dirty = false;
-            self.last_cache_save = Instant::now();
-            Library::save_tracks_cache(self.library.tracks.clone());
-        }
     }
 
     // ───────────────────────────── equalizador ─────────────────────────────
@@ -1492,8 +1394,8 @@ impl Aurora {
         }
         changed |= self.tick_visuals(playing);
 
-        if self.cache_dirty && self.last_cache_save.elapsed() > Duration::from_secs(60) {
-            self.flush_cache_save();
+        if self.store.cache_save_due() {
+            self.store.flush_cache_save();
         }
         self.tags_tick(cx);
         self.watch_tick(cx);
@@ -1501,7 +1403,7 @@ impl Aurora {
             self.persist();
         }
 
-        if playing || changed || self.scan.is_some() || self.spectrum.peak > 0.001 {
+        if playing || changed || self.store.scan.is_some() || self.spectrum.peak > 0.001 {
             cx.notify();
         }
     }
@@ -1523,7 +1425,7 @@ impl Aurora {
             None => {}
         }
         if self.is_playing() && !self.is_casting() {
-            let events = self.playback.plan_transition(&self.library, &self.playback_config());
+            let events = self.playback.plan_transition(&self.store.library, &self.playback_config());
             self.apply_playback_events(events, cx);
         }
         changed
@@ -1577,7 +1479,7 @@ impl Aurora {
             && (pos > 30_000 || (duration > 0 && pos * 2 > duration))
         {
             now.counted = true;
-            let path = self.library.tracks[now.track].path.clone();
+            let path = self.store.library.tracks[now.track].path.clone();
             self.st.last_played.insert(path.clone(), crate::smart::now_secs());
             *self.st.play_counts.entry(path).or_insert(0) += 1;
             self.mark_dirty();

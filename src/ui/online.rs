@@ -51,7 +51,7 @@ impl Aurora {
     pub(super) fn online_track_started(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.online.lyrics_fetching = None;
         self.online.lyrics_online = None;
-        if let Some(&idx) = self.library.by_path.get(path) {
+        if let Some(&idx) = self.store.library.by_path.get(path) {
             self.queue_track_cover(idx, cx);
         }
     }
@@ -62,7 +62,7 @@ impl Aurora {
             return;
         }
         let Some(query) =
-            self.library.by_path.get(&path).and_then(|&i| LyricsQuery::from_track(&self.library.tracks[i]))
+            self.store.library.by_path.get(&path).and_then(|&i| LyricsQuery::from_track(&self.store.library.tracks[i]))
         else {
             return;
         };
@@ -95,7 +95,7 @@ impl Aurora {
     /// Consulta a partir da primeira faixa sem capa do álbum, se ele ainda precisar de uma.
     fn cover_query(&self, key: &str) -> Option<CoverQuery> {
         let (mut first, mut count) = (None, 0u32);
-        for t in self.library.tracks.iter().filter(|t| t.album_key() == key) {
+        for t in self.store.library.tracks.iter().filter(|t| t.album_key() == key) {
             count += 1;
             if first.is_none() && t.cover.is_none() {
                 first = Some(t);
@@ -111,7 +111,7 @@ impl Aurora {
         if !self.st.online_metadata {
             return;
         }
-        let Some(track) = self.library.get(idx) else { return };
+        let Some(track) = self.store.library.get(idx) else { return };
         if track.cover.is_some() || CoverQuery::from_track(track).is_none() {
             return;
         }
@@ -126,7 +126,7 @@ impl Aurora {
 
     pub(super) fn queue_album_cover(&mut self, album: usize, cx: &mut Context<Self>) {
         if let Some(&first) =
-            self.library.albums.get(album).filter(|a| a.cover.is_none()).and_then(|a| a.tracks.first())
+            self.store.library.albums.get(album).filter(|a| a.cover.is_none()).and_then(|a| a.tracks.first())
         {
             self.queue_track_cover(first, cx);
         }
@@ -139,8 +139,8 @@ impl Aurora {
         }
         let now = online::now_secs();
         let mut added = 0;
-        for album in self.library.albums.iter().filter(|a| a.cover.is_none()) {
-            let Some(t) = album.tracks.first().and_then(|&i| self.library.get(i)) else { continue };
+        for album in self.store.library.albums.iter().filter(|a| a.cover.is_none()) {
+            let Some(t) = album.tracks.first().and_then(|&i| self.store.library.get(i)) else { continue };
             if CoverQuery::from_track(t).is_none() {
                 continue;
             }
@@ -216,7 +216,7 @@ impl Aurora {
     /// Aplica a capa a todas as faixas do álbum que ainda não têm uma.
     fn apply_cover(&mut self, key: &str, path: &Path, accent: Option<u32>) -> bool {
         let mut changed = false;
-        for t in self.library.tracks.iter_mut().filter(|t| t.cover.is_none() && t.album_key() == key) {
+        for t in self.store.library.tracks.iter_mut().filter(|t| t.cover.is_none() && t.album_key() == key) {
             t.cover = Some(path.to_path_buf());
             t.accent = accent;
             changed = true;
@@ -228,7 +228,7 @@ impl Aurora {
     }
 
     fn covers_changed(&mut self) {
-        self.library.refresh_indexes();
+        self.store.library.refresh_indexes();
         self.invalidate_rows();
         self.online.unsaved += 1;
         if self.st.dynamic_accent
@@ -241,7 +241,7 @@ impl Aurora {
     fn covers_idle(&mut self) {
         if self.online.unsaved > 0 {
             self.save_library_cache();
-            self.flush_cache_save();
+            self.store.flush_cache_save();
         }
         if let Some(n) = self.online.batch.take() {
             self.notify_toast(if n == 0 {
@@ -254,17 +254,17 @@ impl Aurora {
 
     fn save_library_cache(&mut self) {
         // Durante a varredura, o resultado dela grava o cache (e as capas são reaplicadas).
-        if self.scan.is_some() {
+        if self.store.scan.is_some() {
             return;
         }
         self.online.unsaved = 0;
-        self.request_cache_save();
+        self.store.request_cache_save();
     }
 
     /// Depois de uma varredura: reaplica as capas já baixadas e enfileira os álbuns que faltam.
     pub(super) fn online_library_replaced(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
-        for t in self.library.tracks.iter_mut().filter(|t| t.cover.is_none()) {
+        for t in self.store.library.tracks.iter_mut().filter(|t| t.cover.is_none()) {
             if let Some((path, accent)) = self.online.db.found.get(&t.album_key())
                 && path.exists()
             {
@@ -315,7 +315,7 @@ impl Aurora {
     pub(super) fn render_internet_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let on = self.st.online_metadata;
         let pending = self.online.pending();
-        let missing = self.library.albums.iter().filter(|a| a.cover.is_none()).count();
+        let missing = self.store.library.albums.iter().filter(|a| a.cover.is_none()).count();
         let status = if pending > 0 {
             format!("Buscando capas… {} na fila", pending)
         } else if missing == 0 {

@@ -4,7 +4,8 @@
 
 use super::Aurora;
 use crate::assets::Icon;
-use crate::library::{Library, TrackIx, fold};
+use crate::library::{TrackIx, fold};
+use crate::library_store::Remap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -155,30 +156,14 @@ impl Page {
         }
     }
 
-    /// A mesma página na biblioteca nova: álbum/artista/gênero pelo nome, pasta pelo caminho;
+    /// A mesma página na biblioteca nova (álbum/artista/gênero pelo nome, pasta pelo caminho);
     /// se o item sumiu, a página da lista dele.
-    pub fn remap(self, old: &Library, new: &Library) -> Page {
+    pub fn remap(self, remap: &Remap) -> Page {
         match self {
-            Page::Album(i) => old
-                .albums
-                .get(i)
-                .and_then(|a| new.albums.iter().position(|b| b.title == a.title && b.artist == a.artist))
-                .map_or(Page::Albums, Page::Album),
-            Page::Artist(i) => old
-                .artists
-                .get(i)
-                .and_then(|a| new.artists.iter().position(|b| b.name == a.name))
-                .map_or(Page::Artists, Page::Artist),
-            Page::Genre(i) => old
-                .genres
-                .get(i)
-                .and_then(|g| new.genres.iter().position(|b| b.name == g.name))
-                .map_or(Page::Genres, Page::Genre),
-            Page::Folder(i) => old
-                .folders
-                .get(i)
-                .and_then(|f| new.folders.iter().position(|b| b.path == f.path))
-                .map_or(Page::Folders, Page::Folder),
+            Page::Album(i) => remap.album(i).map_or(Page::Albums, Page::Album),
+            Page::Artist(i) => remap.artist(i).map_or(Page::Artists, Page::Artist),
+            Page::Genre(i) => remap.genre(i).map_or(Page::Genres, Page::Genre),
+            Page::Folder(i) => remap.folder(i).map_or(Page::Folders, Page::Folder),
             p => p,
         }
     }
@@ -206,7 +191,7 @@ impl Page {
 impl Aurora {
     /// Faixas de uma página de lista, na ordem natural dela (antes de busca e ordenação).
     pub fn page_rows(&self, page: Page) -> Vec<TrackIx> {
-        let lib = &self.library;
+        let lib = &self.store.library;
         let st = &self.st;
         let in_library = |paths: &[std::path::PathBuf]| -> Vec<TrackIx> {
             paths.iter().filter_map(|p| lib.by_path.get(p).copied()).collect()
@@ -240,7 +225,7 @@ impl Aurora {
 
     /// Itens de uma página de grade que contêm todos os termos da busca.
     pub fn grid_items(&self, page: Page, terms: &[&str]) -> Vec<usize> {
-        let lib = &self.library;
+        let lib = &self.store.library;
         let matching = |n: usize, hay: &dyn Fn(usize) -> String| -> Vec<usize> {
             (0..n).filter(|&i| terms.iter().all(|t| fold(&hay(i)).contains(t))).collect()
         };
@@ -256,7 +241,7 @@ impl Aurora {
 
     /// Contador ao lado do item da barra lateral.
     pub fn nav_count(&self, page: Page) -> Option<usize> {
-        let lib = &self.library;
+        let lib = &self.store.library;
         match page {
             Page::Songs => Some(lib.tracks.len()),
             Page::Albums => Some(lib.albums.len()),
@@ -272,7 +257,7 @@ impl Aurora {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::library::Track;
+    use crate::library::{Library, Track};
 
     fn lib(albums: &[(&str, &str)]) -> Library {
         Library::from_tracks(
@@ -306,17 +291,20 @@ mod tests {
     fn remap_follows_items_by_name() {
         let old = lib(&[("A", "x"), ("B", "y")]);
         let new = lib(&[("0", "a"), ("A", "x"), ("B", "y")]);
+        let remap = Remap::between(&old, &new);
         let b_old = old.albums.iter().position(|a| a.title == "B").unwrap();
         let b_new = new.albums.iter().position(|a| a.title == "B").unwrap();
-        assert_eq!(Page::Album(b_old).remap(&old, &new), Page::Album(b_new));
+        assert_eq!(Page::Album(b_old).remap(&remap), Page::Album(b_new));
         let y_old = old.artists.iter().position(|a| a.name == "y").unwrap();
         let y_new = new.artists.iter().position(|a| a.name == "y").unwrap();
-        assert_eq!(Page::Artist(y_old).remap(&old, &new), Page::Artist(y_new));
+        assert_eq!(Page::Artist(y_old).remap(&remap), Page::Artist(y_new));
         // Sumiu da biblioteca: volta para a lista.
-        let gone = lib(&[("C", "z")]);
-        assert_eq!(Page::Album(b_old).remap(&old, &gone), Page::Albums);
-        assert_eq!(Page::Artist(0).remap(&old, &gone), Page::Artists);
-        assert_eq!(Page::Queue.remap(&old, &gone), Page::Queue);
+        let gone = Remap::between(&old, &lib(&[("C", "z")]));
+        assert_eq!(Page::Album(b_old).remap(&gone), Page::Albums);
+        assert_eq!(Page::Artist(0).remap(&gone), Page::Artists);
+        assert_eq!(Page::Folder(0).remap(&gone), Page::Folders, "a pasta /m sumiu");
+        assert_eq!(Page::Folder(0).remap(&remap), Page::Folder(0), "a pasta raiz /m continua");
+        assert_eq!(Page::Queue.remap(&gone), Page::Queue);
     }
 
     #[test]

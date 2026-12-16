@@ -28,7 +28,7 @@ impl Aurora {
     /// Cabeçalho da página: textos fixos da página e, nas páginas de um item (álbum, artista,
     /// gênero, playlist), nome, capa e resumo dele.
     fn hero(&self) -> Hero {
-        let lib = &self.library;
+        let lib = &self.store.library;
         let n = self.rows.len();
         let dur: u64 = self.rows.iter().map(|&i| lib.tracks[i].duration_ms).sum();
         let stats = format!("{} · {}", plural(n, "faixa", "faixas"), format_long(dur));
@@ -237,7 +237,7 @@ impl Aurora {
     fn render_track_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
         let row = RowIx(i);
-        let Some((idx, t)) = self.rows.get(i).and_then(|&ix| Some((ix, self.library.get(ix)?))) else {
+        let Some((idx, t)) = self.rows.get(i).and_then(|&ix| Some((ix, self.store.library.get(ix)?))) else {
             return div().into_any_element();
         };
         let playing_this = self.playback.now.as_ref().is_some_and(|n| n.track == idx);
@@ -329,20 +329,20 @@ impl Aurora {
 
     /// Álbuns com vários discos: número do disco quando a linha abre um disco novo.
     fn disc_label(&self, row: usize) -> Option<u32> {
-        let disc_of = |r: usize| self.rows.get(r).map(|&i| self.library.tracks[i].disc_no.unwrap_or(1));
+        let disc_of = |r: usize| self.rows.get(r).map(|&i| self.store.library.tracks[i].disc_no.unwrap_or(1));
         let disc = disc_of(row)?;
         (self.is_multi_disc() && (row == 0 || disc_of(row - 1) != Some(disc))).then_some(disc)
     }
 
     fn is_multi_disc(&self) -> bool {
         matches!(self.page, Page::Album(_))
-            && self.rows.iter().any(|&i| self.library.tracks[i].disc_no.unwrap_or(1) > 1)
+            && self.rows.iter().any(|&i| self.store.library.tracks[i].disc_no.unwrap_or(1) > 1)
     }
 
     /// Número da linha (no álbum, o da faixa; com vários discos, "disco-faixa") ou as
     /// barrinhas animadas na faixa que está tocando.
     fn track_number(&self, row: usize, theme: &Theme) -> AnyElement {
-        let Some((idx, t)) = self.rows.get(row).and_then(|&i| Some((i, self.library.get(i)?))) else {
+        let Some((idx, t)) = self.rows.get(row).and_then(|&i| Some((i, self.store.library.get(i)?))) else {
             return div().into_any_element();
         };
         if self.playback.now.as_ref().is_some_and(|n| n.track == idx) {

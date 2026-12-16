@@ -68,7 +68,7 @@ impl Aurora {
 
     pub fn smart_rows(&self, i: usize) -> Vec<TrackIx> {
         let Some(pl) = self.st.smart_playlists.get(i) else { return Vec::new() };
-        pl.evaluate(&self.library, &self.smart_stats())
+        pl.evaluate(&self.store.library, &self.smart_stats())
     }
 
     fn smart_input(
@@ -350,7 +350,7 @@ impl Aurora {
         Some(match &editor.preview {
             Some((d, n)) if *d == draft => *n,
             _ => {
-                let n = draft.evaluate(&self.library, &self.smart_stats()).len();
+                let n = draft.evaluate(&self.store.library, &self.smart_stats()).len();
                 if let Some(e) = &mut self.smart.editor {
                     e.preview = Some((draft, n));
                 }

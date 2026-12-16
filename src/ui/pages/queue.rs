@@ -77,7 +77,7 @@ impl Aurora {
     fn render_queue_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
         let row = RowIx(i);
-        let Some(t) = self.playback.queue.items.get(i).and_then(|&ix| self.library.get(ix)) else {
+        let Some(t) = self.playback.queue.items.get(i).and_then(|&ix| self.store.library.get(ix)) else {
             return div().into_any_element();
         };
         let current = self.playback.queue.pos == Some(i);

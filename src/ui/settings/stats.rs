@@ -8,7 +8,7 @@ use crate::ui::*;
 
 impl Aurora {
     pub(super) fn render_stats_card(&self, theme: &Theme) -> Div {
-        let lib = &self.library;
+        let lib = &self.store.library;
         let total_plays: u32 = self.st.play_counts.values().sum();
         titled_card("Estatísticas", theme).child(
             div()

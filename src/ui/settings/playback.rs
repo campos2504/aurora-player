@@ -92,9 +92,9 @@ impl Aurora {
 
     /// Andamento da medição de loudness em segundo plano.
     fn analysis_status(&self, theme: &Theme) -> Div {
-        let measured = self.library.tracks.iter().filter(|t| t.analyzed).count();
-        let total = self.library.tracks.len();
-        let label = match self.analysis {
+        let measured = self.store.library.tracks.iter().filter(|t| t.analyzed).count();
+        let total = self.store.library.tracks.len();
+        let label = match self.store.analysis {
             Some((done, of)) => format!("Medindo volume das faixas… {done} de {of}"),
             None if total == 0 => "Nenhuma faixa na biblioteca.".to_string(),
             None => format!("{measured} de {total} faixas medidas."),

@@ -10,8 +10,8 @@ use crate::ui::*;
 impl Aurora {
     pub(in crate::ui) fn render_empty(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let searching = !self.search.text.trim().is_empty();
-        let (title, hint) = if self.library.tracks.is_empty() {
-            if self.scan.is_some() || self.library_loading {
+        let (title, hint) = if self.store.library.tracks.is_empty() {
+            if self.store.scan.is_some() || self.store.loading {
                 ("Lendo sua biblioteca…", "As músicas aparecem aqui assim que a varredura terminar.")
             } else {
                 ("Sua biblioteca está vazia", "Adicione uma pasta com músicas ou arraste arquivos para esta janela.")
@@ -36,7 +36,7 @@ impl Aurora {
             )
             .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child(title))
             .child(page_subtitle(hint, theme))
-            .when(self.library.tracks.is_empty() && self.scan.is_none() && !self.library_loading, |el| {
+            .when(self.store.library.tracks.is_empty() && self.store.scan.is_none() && !self.store.loading, |el| {
                 el.child(
                     div().mt(px(8.0)).child(
                         pill_button("empty-add", Some(Icon::FolderPlus), "Adicionar pasta", true, theme)

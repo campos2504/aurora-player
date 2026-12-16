@@ -10,6 +10,7 @@ pub mod folders;
 pub mod formats;
 pub mod fsutil;
 pub mod library;
+pub mod library_store;
 pub mod loudness;
 pub mod lyrics;
 pub mod media;

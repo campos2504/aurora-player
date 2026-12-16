@@ -79,7 +79,7 @@ fn main() {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
                 if app.playback.now.is_none() {
-                    let items: Vec<TrackIx> = app.library.ixs().collect();
+                    let items: Vec<TrackIx> = app.store.library.ixs().collect();
                     app.playback.queue.set(items, 0);
                     app.start_track(ix(0), std::time::Duration::from_secs(9), true, cx);
                     app.toggle_favorite(ix(2));
@@ -91,10 +91,10 @@ fn main() {
                 app.sort = (SortKey::Natural, true);
                 app.page = *page;
                 // Páginas que dependem de índices da biblioteca de demonstração.
-                let album = |title: &str| app.library.albums.iter().position(|a| a.title == title);
+                let album = |title: &str| app.store.library.albums.iter().position(|a| a.title == title);
                 match *name {
                     "18-folder" => {
-                        if let Some(i) = app.library.folders.iter().position(|f| f.name == "Aurora Boreal") {
+                        if let Some(i) = app.store.library.folders.iter().position(|f| f.name == "Aurora Boreal") {
                             app.page = Page::Folder(i);
                         }
                     }
@@ -420,7 +420,7 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
         while !read(cx, f) {
             if start.elapsed() > Duration::from_secs(30) {
                 read(cx, &|app| {
-                    let albums: Vec<_> = app.library.tracks.iter().map(|t| (&t.album, &t.album_artist)).collect();
+                    let albums: Vec<_> = app.store.library.tracks.iter().map(|t| (&t.album, &t.album_artist)).collect();
                     eprintln!("editor aberto: {} · aviso: {:?} · {albums:?}", app.tags.editor.is_some(), app.toast);
                     true
                 });
@@ -459,7 +459,7 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     let _ = cx.capture_screenshot(window);
     keys(cx, "end space d e l u x e tab l u n a enter");
     let edited = |app: &Aurora| {
-        app.library.tracks.iter().filter(|t| t.album == "Neon Horizons deluxe" && t.album_artist == "luna").count()
+        app.store.library.tracks.iter().filter(|t| t.album == "Neon Horizons deluxe" && t.album_artist == "luna").count()
     };
     // A faixa atual (pausada) fica para depois: o decodificador está com o arquivo aberto.
     wait(cx, "3 arquivos gravados, a faixa atual adiada", &|app| {
@@ -475,7 +475,7 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     wait(cx, "faixa adiada gravada depois da troca", &|app| edited(app) == 4);
 
     let music = read_folder(cx, window);
-    let any = |app: &Aurora, title: &str| app.library.tracks.iter().find(|t| t.title == title).map(|t| t.path.clone());
+    let any = |app: &Aurora, title: &str| app.store.library.tracks.iter().find(|t| t.title == title).map(|t| t.path.clone());
     // Arquivo novo na pasta: entra sozinho.
     let src = cx
         .update_window(window, |view, _, cx| any(view.downcast::<Aurora>().unwrap().read(cx), "Glass City"))
@@ -483,7 +483,7 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
         .expect("faixa Glass City");
     let extra = music.join("extra.mp3");
     std::fs::copy(&src, &extra).unwrap();
-    wait(cx, "arquivo novo detectado", &|app| app.library.by_path.contains_key(&extra));
+    wait(cx, "arquivo novo detectado", &|app| app.store.library.by_path.contains_key(&extra));
 
     // Renomeado: favoritos acompanham.
     cx.update_window(window, |view, _, cx| {
@@ -495,16 +495,16 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     let renamed = src.with_file_name("Glass City (renomeada).mp3");
     std::fs::rename(&src, &renamed).unwrap();
     wait(cx, "renomeação detectada e favorito migrado", &|app| {
-        app.library.by_path.contains_key(&renamed)
-            && !app.library.by_path.contains_key(&src)
+        app.store.library.by_path.contains_key(&renamed)
+            && !app.store.library.by_path.contains_key(&src)
             && app.st.favorites.contains(&renamed)
     });
 
     // Apagado: sai da biblioteca.
     std::fs::remove_file(&extra).unwrap();
-    wait(cx, "remoção detectada", &|app| !app.library.by_path.contains_key(&extra));
+    wait(cx, "remoção detectada", &|app| !app.store.library.by_path.contains_key(&extra));
     std::fs::rename(&renamed, &src).unwrap();
-    wait(cx, "nome original de volta", &|app| app.library.by_path.contains_key(&src));
+    wait(cx, "nome original de volta", &|app| app.store.library.by_path.contains_key(&src));
 }
 
 fn read_folder(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) -> PathBuf {
