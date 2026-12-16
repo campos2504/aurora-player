@@ -5,7 +5,7 @@ use ebur128::{EbuR128, Mode};
 use rodio::Source;
 
 use crate::formats::{self, Media};
-use crate::library::{Library, Track};
+use crate::library::{Library, Track, TrackIx};
 use crate::state::Normalization;
 
 /// Referência do ReplayGain 2.0.
@@ -79,8 +79,8 @@ pub fn album_lufs(tracks: impl IntoIterator<Item = (f32, u64)>) -> Option<f32> {
 /// Ganho de normalização (dB) da faixa `idx` no modo escolhido. Prefere as tags ReplayGain;
 /// sem elas, usa a loudness medida pelo Aurora. No modo álbum, sem tag de álbum, usa a média
 /// do álbum se todas as faixas já foram medidas, senão cai no ganho da faixa.
-pub fn normalization_gain(lib: &Library, mode: Normalization, idx: usize) -> Option<f32> {
-    let t = lib.tracks.get(idx)?;
+pub fn normalization_gain(lib: &Library, mode: Normalization, idx: TrackIx) -> Option<f32> {
+    let t = lib.get(idx)?;
     match mode {
         Normalization::Off => None,
         Normalization::Track => track_gain(t),
@@ -94,8 +94,8 @@ fn track_gain(t: &Track) -> Option<f32> {
 
 /// Ganho do álbum da faixa `idx` a partir das medições (todas as faixas precisam estar medidas);
 /// o maior pico do álbum limita o ganho.
-fn album_gain(lib: &Library, idx: usize) -> Option<f32> {
-    let key = lib.tracks.get(idx)?.album_key();
+fn album_gain(lib: &Library, idx: TrackIx) -> Option<f32> {
+    let key = lib.get(idx)?.album_key();
     let album = lib.albums.iter().find(|a| a.tracks.contains(&idx))?;
     let members = album.tracks.iter().map(|&i| &lib.tracks[i]).filter(|t| t.album_key() == key);
     let measured: Vec<(f32, u64, Option<f32>)> =
@@ -163,8 +163,8 @@ mod tests {
         }
     }
 
-    fn idx(lib: &Library, name: &str) -> usize {
-        lib.tracks.iter().position(|t| t.title == name).unwrap()
+    fn idx(lib: &Library, name: &str) -> TrackIx {
+        TrackIx::new(lib.tracks.iter().position(|t| t.title == name).unwrap())
     }
 
     #[test]
@@ -177,13 +177,13 @@ mod tests {
         assert_eq!(normalization_gain(&lib, Normalization::Track, idx(&lib, "m")), Some(-10.0));
         assert_eq!(normalization_gain(&lib, Normalization::Track, idx(&lib, "n")), None);
         assert_eq!(normalization_gain(&lib, Normalization::Off, idx(&lib, "t")), None);
-        assert_eq!(normalization_gain(&lib, Normalization::Track, 99), None);
+        assert_eq!(normalization_gain(&lib, Normalization::Track, TrackIx::new(99)), None);
     }
 
     #[test]
     fn measured_gain_is_peak_limited() {
         let lib = Library::from_tracks(vec![track("q", "X", Some(-30.0), Some(0.9))]);
-        let g = normalization_gain(&lib, Normalization::Track, 0).unwrap();
+        let g = normalization_gain(&lib, Normalization::Track, TrackIx::new(0)).unwrap();
         assert!((g - 0.915).abs() < 0.01, "{g}");
     }
 

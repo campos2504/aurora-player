@@ -74,24 +74,25 @@ impl Aurora {
         div().flex().flex_col().size_full().child(header).child(body).into_any_element()
     }
 
-    fn render_queue_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_queue_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
-        let Some(t) = self.queue.items.get(row).and_then(|&i| self.library.tracks.get(i)) else {
+        let row = RowIx(i);
+        let Some(t) = self.queue.items.get(i).and_then(|&ix| self.library.get(ix)) else {
             return div().into_any_element();
         };
-        let current = self.queue.pos == Some(row);
-        let past = self.queue.pos.is_some_and(|p| row < p);
+        let current = self.queue.pos == Some(i);
+        let past = self.queue.pos.is_some_and(|p| i < p);
         let hover = theme.glass_hover;
         let last = self.queue.items.len() - 1;
         let selected = self.selection.contains(row);
         let accent = theme.accent;
         // Botões pequenos de cada linha (subir, descer, remover).
         let row_button = |id: &'static str, ic: Icon, enabled: bool| {
-            icon_button((id, row), ic, 14.0, if enabled { theme.text_muted } else { theme.text_faint }, &theme)
+            icon_button((id, i), ic, 14.0, if enabled { theme.text_muted } else { theme.text_faint }, &theme)
                 .size(px(30.0))
         };
-        self.list_row(("qrow", row), row, DragSource::Queue, cx, |this, row, cx| {
-            if let Some(i) = this.queue.jump(row) {
+        self.list_row(("qrow", i), row, DragSource::Queue, cx, |this, row, cx| {
+            if let Some(i) = this.queue.jump(row.0) {
                 this.start_track(i, std::time::Duration::ZERO, false, cx);
             }
         })
@@ -111,7 +112,7 @@ impl Aurora {
         .child(div().w(px(28.0)).text_size(px(12.0)).text_color(theme.text_faint).child(if current {
             mini_bars(&self.spectrum.bars, &theme, self.is_playing()).into_any_element()
         } else {
-            (row + 1).to_string().into_any_element()
+            (i + 1).to_string().into_any_element()
         }))
         .child(cover(t.cover.as_ref(), ROW_COVER, 8.0, &theme))
         .child(
@@ -134,16 +135,16 @@ impl Aurora {
                 ))),
         )
         .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(format_ms(t.duration_ms)))
-        .child(row_button("q-up", Icon::ArrowUp, row > 0).on_click(cx.listener(move |this, _, _, cx| {
-            if row > 0 {
-                this.move_queue_rows(&[row], row - 1);
+        .child(row_button("q-up", Icon::ArrowUp, i > 0).on_click(cx.listener(move |this, _, _, cx| {
+            if i > 0 {
+                this.move_queue_rows(&[row], RowIx(i - 1));
             }
             cx.stop_propagation();
             cx.notify()
         })))
-        .child(row_button("q-down", Icon::ArrowDown, row < last).on_click(cx.listener(move |this, _, _, cx| {
-            if row < last {
-                this.move_queue_rows(&[row], row + 1);
+        .child(row_button("q-down", Icon::ArrowDown, i < last).on_click(cx.listener(move |this, _, _, cx| {
+            if i < last {
+                this.move_queue_rows(&[row], RowIx(i + 1));
             }
             cx.stop_propagation();
             cx.notify()

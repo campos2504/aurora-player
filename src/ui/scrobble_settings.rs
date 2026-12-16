@@ -87,8 +87,8 @@ impl Aurora {
     }
 
     /// Uma faixa virou a atual: começa a acompanhar a reprodução dela.
-    pub(super) fn scrobble_track_started(&mut self, idx: usize) {
-        let info = self.library.tracks.get(idx).and_then(TrackInfo::from_track);
+    pub(super) fn scrobble_track_started(&mut self, idx: TrackIx) {
+        let info = self.library.get(idx).and_then(TrackInfo::from_track);
         let s = &mut self.scrobble;
         s.tracker = info.map(|i| PlayTracker::new(i, now_secs()));
         s.waiting_start = true;

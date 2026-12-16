@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};
 
-use crate::library::{Library, Track, fold};
+use crate::library::{Library, Track, TrackIx, fold};
 
 const DAY: u64 = 86_400;
 
@@ -362,11 +362,11 @@ impl SmartPlaylist {
     }
 
     /// Índices das faixas que entram na playlist, já ordenados e limitados.
-    pub fn evaluate(&self, lib: &Library, stats: &Stats) -> Vec<usize> {
-        let mut out: Vec<usize> = (0..lib.tracks.len()).filter(|&i| self.matches(&lib.tracks[i], stats)).collect();
-        let plays = |i: usize| stats.play_counts.get(&lib.tracks[i].path).copied().unwrap_or(0);
-        let last = |i: usize| stats.last_played.get(&lib.tracks[i].path).copied().unwrap_or(0);
-        let text = |i: usize, f: Field| fold(&text_value(f, &lib.tracks[i]));
+    pub fn evaluate(&self, lib: &Library, stats: &Stats) -> Vec<TrackIx> {
+        let mut out: Vec<TrackIx> = lib.ixs().filter(|&i| self.matches(&lib.tracks[i], stats)).collect();
+        let plays = |i: TrackIx| stats.play_counts.get(&lib.tracks[i].path).copied().unwrap_or(0);
+        let last = |i: TrackIx| stats.last_played.get(&lib.tracks[i].path).copied().unwrap_or(0);
+        let text = |i: TrackIx, f: Field| fold(&text_value(f, &lib.tracks[i]));
         match self.sort {
             SmartSort::Library => {}
             SmartSort::Random => out.sort_by_cached_key(|&i| shuffle_key(stats.seed, &lib.tracks[i].path)),

@@ -234,9 +234,10 @@ impl Aurora {
             .child(div().w(px(32.0)))
     }
 
-    fn render_track_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+    fn render_track_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
-        let Some((idx, t)) = self.rows.get(row).and_then(|&i| Some((i, self.library.tracks.get(i)?))) else {
+        let row = RowIx(i);
+        let Some((idx, t)) = self.rows.get(i).and_then(|&ix| Some((ix, self.library.get(ix)?))) else {
             return div().into_any_element();
         };
         let playing_this = self.now.as_ref().is_some_and(|n| n.track == idx);
@@ -251,12 +252,12 @@ impl Aurora {
         };
         // Reordenar só faz sentido na ordem natural da playlist, sem filtro de busca.
         let reorder = playlist.filter(|_| self.sort.0 == SortKey::Natural && self.search.text.trim().is_empty());
-        let disc = self.disc_label(row);
+        let disc = self.disc_label(i);
         let rating = self.rating_of_path(&t.path);
 
-        self.list_row(("row", idx), row, source, cx, |this, row, cx| {
+        self.list_row(("row", idx.index()), row, source, cx, |this, row, cx| {
             let rows = this.rows.clone();
-            this.play_list(rows, row, cx);
+            this.play_list(rows, row.0, cx);
         })
         .group("track-row")
         .when_some(disc, |el, disc| el.child(disc_label(disc, accent)))
@@ -274,13 +275,13 @@ impl Aurora {
                 }
             }))
         })
-        .child(div().w(px(28.0)).flex().items_center().text_size(px(12.0)).child(self.track_number(row, &theme)))
+        .child(div().w(px(28.0)).flex().items_center().text_size(px(12.0)).child(self.track_number(i, &theme)))
         .child(cover(t.cover.as_ref(), ROW_COVER, 8.0, &theme))
         .child(self.title_cell(t, playing_this, &theme))
         .child(self.album_cell(t, &theme))
         .child(
             div().w(px(STARS_W)).child(
-                self.render_stars(format!("stars-{idx}"), vec![idx], 12.0, &theme, cx)
+                self.render_stars(format!("stars-{}", idx.index()), vec![idx], 12.0, &theme, cx)
                     .when(rating == 0, |el| el.invisible().group_hover("track-row", |s| s.visible())),
             ),
         )
@@ -295,7 +296,7 @@ impl Aurora {
         )
         .child(
             icon_button(
-                ("fav", idx),
+                ("fav", idx.index()),
                 if fav { Icon::HeartFill } else { Icon::Heart },
                 15.0,
                 if fav { theme.accent } else { theme.text_faint },
@@ -317,7 +318,7 @@ impl Aurora {
                 .text_color(theme.text_muted)
                 .child(format_ms(t.duration_ms)),
         )
-        .child(icon_button(("more", idx), Icon::More, 15.0, theme.text_muted, &theme).size(px(32.0)).on_click(
+        .child(icon_button(("more", idx.index()), Icon::More, 15.0, theme.text_muted, &theme).size(px(32.0)).on_click(
             cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.open_row_menu(row, ev.position(), cx);
                 cx.stop_propagation();
@@ -341,7 +342,7 @@ impl Aurora {
     /// Número da linha (no álbum, o da faixa; com vários discos, "disco-faixa") ou as
     /// barrinhas animadas na faixa que está tocando.
     fn track_number(&self, row: usize, theme: &Theme) -> AnyElement {
-        let Some((idx, t)) = self.rows.get(row).and_then(|&i| Some((i, self.library.tracks.get(i)?))) else {
+        let Some((idx, t)) = self.rows.get(row).and_then(|&i| Some((i, self.library.get(i)?))) else {
             return div().into_any_element();
         };
         if self.now.as_ref().is_some_and(|n| n.track == idx) {

@@ -107,11 +107,11 @@ impl Aurora {
     }
 
     /// Prioriza a capa do álbum desta faixa (tocando ou sendo exibido).
-    pub(super) fn queue_track_cover(&mut self, idx: usize, cx: &mut Context<Self>) {
+    pub(super) fn queue_track_cover(&mut self, idx: TrackIx, cx: &mut Context<Self>) {
         if !self.st.online_metadata {
             return;
         }
-        let Some(track) = self.library.tracks.get(idx) else { return };
+        let Some(track) = self.library.get(idx) else { return };
         if track.cover.is_some() || CoverQuery::from_track(track).is_none() {
             return;
         }
@@ -140,7 +140,7 @@ impl Aurora {
         let now = online::now_secs();
         let mut added = 0;
         for album in self.library.albums.iter().filter(|a| a.cover.is_none()) {
-            let Some(t) = album.tracks.first().and_then(|&i| self.library.tracks.get(i)) else { continue };
+            let Some(t) = album.tracks.first().and_then(|&i| self.library.get(i)) else { continue };
             if CoverQuery::from_track(t).is_none() {
                 continue;
             }

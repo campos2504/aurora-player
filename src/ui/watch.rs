@@ -98,7 +98,7 @@ impl Aurora {
         let selected: HashSet<PathBuf> = if self.page == Page::Queue {
             HashSet::new()
         } else {
-            self.selected_rows_tracks().1.iter().map(|&i| old_paths[i].clone()).collect()
+            self.selected_rows_tracks().1.iter().map(|&i| old_paths[i.index()].clone()).collect()
         };
         // Páginas de álbum/artista/gênero seguem a primeira faixa delas (mesmo com o nome editado).
         let anchor = |p: Page, lib: &Library| -> Option<PathBuf> {
@@ -123,22 +123,11 @@ impl Aurora {
         let tracks = watch::merge_update(std::mem::take(&mut self.library.tracks), &update);
         let lib = Library::from_tracks(tracks);
         let follow = |p: &PathBuf| renames.get(p).unwrap_or(p).clone();
-        let map = |i: usize| old_paths.get(i).and_then(|p| lib.by_path.get(&follow(p)).copied());
-
         let queue_len = self.queue.items.len();
-        self.queue.remap(map);
+        self.remap_tracks(&TrackRemap::from_paths(&old_paths, &lib, follow));
         if self.page == Page::Queue && self.queue.items.len() != queue_len {
             self.selection.clear();
         }
-        self.now = self.now.take().and_then(|n| map(n.track).map(|t| NowPlaying { track: t, counted: n.counted }));
-        self.menu = None;
-        if let Some(Modal { kind: ModalKind::NewPlaylist { tracks }, .. }) = &mut self.modal {
-            *tracks = tracks.iter().filter_map(|&i| map(i)).collect();
-        }
-        self.transition = match self.transition {
-            Some(Transition::Gapless(i)) => Some(map(i).map_or(Transition::Failed, Transition::Gapless)),
-            t => t,
-        };
         let relocate = |p: Page, anchor: Option<&PathBuf>, folder: Option<&PathBuf>| -> Page {
             let target = anchor.and_then(|a| lib.by_path.get(&follow(a)).copied());
             match (p, target) {
@@ -172,12 +161,12 @@ impl Aurora {
         self.invalidate_rows();
         self.refresh_rows();
         if self.page != Page::Queue {
-            let rows: Vec<usize> = self
+            let rows: Vec<RowIx> = self
                 .rows
                 .iter()
                 .enumerate()
                 .filter(|&(_, &t)| selected.contains(&self.library.tracks[t].path))
-                .map(|(r, _)| r)
+                .map(|(r, _)| RowIx(r))
                 .collect();
             self.selection.set(rows);
         }

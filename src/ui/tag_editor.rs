@@ -143,7 +143,7 @@ impl Aurora {
         self.open_tag_editor(tracks, window, cx);
     }
 
-    pub fn open_tag_editor(&mut self, tracks: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_tag_editor(&mut self, tracks: Vec<TrackIx>, window: &mut Window, cx: &mut Context<Self>) {
         let mut seen = std::collections::HashSet::new();
         let picked: Vec<&Track> =
             tracks.iter().filter_map(|&i| self.track(i)).filter(|t| seen.insert(t.path.clone())).collect();

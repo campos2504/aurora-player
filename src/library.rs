@@ -158,6 +158,51 @@ impl Track {
     }
 }
 
+/// Índice de uma faixa em [`Library::tracks`]. Só vale para a biblioteca que o gerou:
+/// depois de uma varredura, use [`Library::remap_from`] para converter.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
+pub struct TrackIx(u32);
+
+impl TrackIx {
+    pub fn new(i: usize) -> Self {
+        TrackIx(i as u32)
+    }
+
+    pub fn index(self) -> usize {
+        self.0 as usize
+    }
+}
+
+impl std::ops::Index<TrackIx> for Vec<Track> {
+    type Output = Track;
+    fn index(&self, ix: TrackIx) -> &Track {
+        &self[ix.index()]
+    }
+}
+
+impl std::ops::IndexMut<TrackIx> for Vec<Track> {
+    fn index_mut(&mut self, ix: TrackIx) -> &mut Track {
+        &mut self[ix.index()]
+    }
+}
+
+/// Conversão de índices de faixas de uma biblioteca antiga para a nova
+/// (`None` para faixas que não existem mais).
+#[derive(Clone, Debug, Default)]
+pub struct TrackRemap(Vec<Option<TrackIx>>);
+
+impl TrackRemap {
+    /// Pelos caminhos das faixas antigas (`old_paths[i]` é a faixa `i`), já traduzidos por `follow`
+    /// (renomeações).
+    pub fn from_paths(old_paths: &[PathBuf], new: &Library, follow: impl Fn(&PathBuf) -> PathBuf) -> Self {
+        TrackRemap(old_paths.iter().map(|p| new.ix_of(&follow(p))).collect())
+    }
+
+    pub fn get(&self, old: TrackIx) -> Option<TrackIx> {
+        self.0.get(old.index()).copied().flatten()
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct Album {
     pub title: String,
@@ -165,14 +210,14 @@ pub struct Album {
     pub year: Option<u16>,
     pub cover: Option<PathBuf>,
     pub accent: Option<u32>,
-    pub tracks: Vec<usize>,
+    pub tracks: Vec<TrackIx>,
     pub duration_ms: u64,
 }
 
 #[derive(Clone, Debug)]
 pub struct Group {
     pub name: String,
-    pub tracks: Vec<usize>,
+    pub tracks: Vec<TrackIx>,
     pub albums: usize,
     pub cover: Option<PathBuf>,
 }
@@ -183,10 +228,13 @@ pub struct Library {
     pub albums: Vec<Album>,
     pub artists: Vec<Group>,
     pub genres: Vec<Group>,
-    pub by_path: HashMap<PathBuf, usize>,
+    pub by_path: HashMap<PathBuf, TrackIx>,
     /// Árvore de pastas; o primeiro nó é a raiz.
     pub folders: Vec<crate::folders::FolderNode>,
 }
+
+/// Artistas ou gêneros em montagem: nome, faixas, álbuns (chaves) e capa.
+type GroupBuilder = BTreeMap<String, (String, Vec<TrackIx>, std::collections::HashSet<String>, Option<PathBuf>)>;
 
 #[derive(Serialize, Deserialize)]
 struct Cache {
@@ -220,15 +268,14 @@ impl Library {
 
     fn rebuild_indexes(&mut self) {
         detect_compilations(&mut self.tracks);
-        self.by_path = self.tracks.iter().enumerate().map(|(i, t)| (t.path.clone(), i)).collect();
+        self.by_path = self.tracks.iter().enumerate().map(|(i, t)| (t.path.clone(), TrackIx::new(i))).collect();
 
         let mut albums: BTreeMap<String, Album> = BTreeMap::new();
-        let mut artists: BTreeMap<String, (String, Vec<usize>, std::collections::HashSet<String>, Option<PathBuf>)> =
-            BTreeMap::new();
-        let mut genres: BTreeMap<String, (String, Vec<usize>, std::collections::HashSet<String>, Option<PathBuf>)> =
-            BTreeMap::new();
+        let mut artists: GroupBuilder = BTreeMap::new();
+        let mut genres: GroupBuilder = BTreeMap::new();
 
         for (i, t) in self.tracks.iter().enumerate() {
+            let i = TrackIx::new(i);
             let key = t.album_key();
             let album = albums.entry(key.clone()).or_insert_with(|| Album {
                 title: t.display_album().to_string(),
@@ -271,7 +318,7 @@ impl Library {
         }
 
         // Faixas de coletâneas também aparecem na página do artista, se ele já tiver álbuns próprios.
-        for (i, t) in self.tracks.iter().enumerate() {
+        for (i, t) in self.ixs().zip(&self.tracks) {
             if t.various
                 && t.album_artist.is_empty()
                 && let Some(a) = artists.get_mut(&fold(t.display_artist()))
@@ -316,6 +363,24 @@ impl Library {
     /// (os índices de faixas e álbuns continuam válidos).
     pub fn refresh_indexes(&mut self) {
         self.rebuild_indexes();
+    }
+
+    pub fn get(&self, ix: TrackIx) -> Option<&Track> {
+        self.tracks.get(ix.index())
+    }
+
+    /// Todos os índices de faixas, em ordem.
+    pub fn ixs(&self) -> impl DoubleEndedIterator<Item = TrackIx> + ExactSizeIterator + use<> {
+        (0..self.tracks.len()).map(TrackIx::new)
+    }
+
+    pub fn ix_of(&self, path: &Path) -> Option<TrackIx> {
+        self.by_path.get(path).copied()
+    }
+
+    /// Tabela que converte índices da biblioteca `old` para esta, pelo caminho do arquivo.
+    pub fn remap_from(&self, old: &Library) -> TrackRemap {
+        TrackRemap(old.tracks.iter().map(|t| self.ix_of(&t.path)).collect())
     }
 
     pub fn total_duration_ms(&self) -> u64 {
@@ -443,9 +508,9 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
         }
         let modified = crate::fsutil::mtime_secs(&path);
         // Arquivo dividido por CUE: entram as faixas virtuais no lugar do arquivo inteiro.
-        if let Some(tracks) = cues.expand(&path, modified, previous.get(&path), || {
-            read_track(&path, modified, &covers_dir, &mut cover_cache)
-        }) {
+        if let Some(tracks) = cues
+            .expand(&path, modified, previous.get(&path), || read_track(&path, modified, &covers_dir, &mut cover_cache))
+        {
             out.extend(tracks.into_iter().map(|mut t| {
                 if t.added == 0 {
                     t.added = previous.get(&t.path).map(|p| p.added).filter(|&a| a > 0).unwrap_or(if initial {
@@ -660,7 +725,30 @@ mod tests {
         assert_eq!(lib.albums.len(), 2);
         assert_eq!(lib.artists.len(), 2);
         assert_eq!(lib.tracks[0].title, "a");
-        assert_eq!(lib.by_path[&PathBuf::from("/c.mp3")], 2);
+        assert_eq!(lib.by_path[&PathBuf::from("/c.mp3")], TrackIx::new(2));
+    }
+
+    #[test]
+    fn remap_follows_paths_between_libraries() {
+        let mk = |p: &str| Track { path: PathBuf::from(p), title: p.into(), artist: p.into(), ..Default::default() };
+        let old = Library::from_tracks(vec![mk("/b"), mk("/a"), mk("/c")]);
+        let new = Library::from_tracks(vec![mk("/c"), mk("/0"), mk("/a")]);
+        let map = new.remap_from(&old);
+        for (i, t) in old.ixs().zip(&old.tracks) {
+            match map.get(i) {
+                Some(j) => assert_eq!(new.tracks[j].path, t.path),
+                None => assert_eq!(t.path, PathBuf::from("/b"), "só a faixa que sumiu fica sem par"),
+            }
+        }
+        assert_eq!(map.get(TrackIx::new(99)), None);
+        // Renomeada: segue o caminho novo.
+        let old_paths: Vec<PathBuf> = old.tracks.iter().map(|t| t.path.clone()).collect();
+        let renamed = TrackRemap::from_paths(&old_paths, &new, |p| {
+            if p == &PathBuf::from("/b") { PathBuf::from("/0") } else { p.clone() }
+        });
+        let b = old.ix_of(Path::new("/b")).unwrap();
+        assert_eq!(renamed.get(b), new.ix_of(Path::new("/0")));
+        assert_eq!(new.get(TrackIx::new(3)).map(|t| t.title.as_str()), None);
     }
 
     fn comp_track(dir: &str, title: &str, artist: &str, album: &str, n: u32) -> Track {

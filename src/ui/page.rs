@@ -4,7 +4,7 @@
 
 use super::Aurora;
 use crate::assets::Icon;
-use crate::library::{Library, fold};
+use crate::library::{Library, TrackIx, fold};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Page {
@@ -205,24 +205,24 @@ impl Page {
 
 impl Aurora {
     /// Faixas de uma página de lista, na ordem natural dela (antes de busca e ordenação).
-    pub fn page_rows(&self, page: Page) -> Vec<usize> {
+    pub fn page_rows(&self, page: Page) -> Vec<TrackIx> {
         let lib = &self.library;
         let st = &self.st;
-        let in_library = |paths: &[std::path::PathBuf]| -> Vec<usize> {
+        let in_library = |paths: &[std::path::PathBuf]| -> Vec<TrackIx> {
             paths.iter().filter_map(|p| lib.by_path.get(p).copied()).collect()
         };
         match page {
-            Page::Songs => (0..lib.tracks.len()).collect(),
-            Page::Favorites => (0..lib.tracks.len()).filter(|&i| st.favorites.contains(&lib.tracks[i].path)).collect(),
+            Page::Songs => lib.ixs().collect(),
+            Page::Favorites => lib.ixs().filter(|&i| st.favorites.contains(&lib.tracks[i].path)).collect(),
             Page::Recent => in_library(&st.recent),
             Page::MostPlayed => {
-                let mut v: Vec<(usize, u32)> =
+                let mut v: Vec<(TrackIx, u32)> =
                     st.play_counts.iter().filter_map(|(p, c)| lib.by_path.get(p).map(|&i| (i, *c))).collect();
                 v.sort_by_key(|&(_, plays)| std::cmp::Reverse(plays));
                 v.into_iter().take(100).map(|(i, _)| i).collect()
             }
             Page::RecentlyAdded => {
-                let mut v: Vec<usize> = (0..lib.tracks.len()).collect();
+                let mut v: Vec<TrackIx> = lib.ixs().collect();
                 v.sort_by_key(|&i| std::cmp::Reverse(lib.tracks[i].added));
                 v.truncate(500);
                 v

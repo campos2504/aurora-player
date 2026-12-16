@@ -14,7 +14,7 @@ impl Aurora {
     pub(super) fn render_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(menu) = &self.menu else { return div().into_any_element() };
         let (tracks, position, show_playlists) = (menu.tracks.clone(), menu.position, menu.show_playlists);
-        let first = tracks.first().copied().unwrap_or(0);
+        let first = tracks.first().copied().unwrap_or_default();
 
         let mut body = menu_panel("ctx-menu", 250.0, theme);
         if tracks.len() != 1 {
@@ -148,12 +148,12 @@ impl Aurora {
     }
 
     /// "Tocar": várias faixas viram a nova fila; uma toca a lista atual a partir dela.
-    fn play_from_menu(&mut self, tracks: &[usize], rows: &[usize], origin: MenuOrigin, cx: &mut Context<Self>) {
-        let first = tracks.first().copied().unwrap_or(0);
+    fn play_from_menu(&mut self, tracks: &[TrackIx], rows: &[RowIx], origin: MenuOrigin, cx: &mut Context<Self>) {
+        let first = tracks.first().copied().unwrap_or_default();
         match origin {
             _ if tracks.len() > 1 => self.play_list(tracks.to_vec(), 0, cx),
             MenuOrigin::Queue => {
-                if let Some(i) = rows.first().and_then(|&row| self.queue.jump(row)) {
+                if let Some(i) = rows.first().and_then(|row| self.queue.jump(row.0)) {
                     self.start_track(i, Duration::ZERO, false, cx);
                 }
             }
@@ -166,7 +166,7 @@ impl Aurora {
     }
 
     /// Ir para o álbum/artista e mostrar o arquivo (só para uma faixa).
-    fn menu_navigation_items(&self, track: usize, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
+    fn menu_navigation_items(&self, track: TrackIx, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let album = self.library.albums.iter().position(|a| a.tracks.contains(&track));
         let artist = self.library.artists.iter().position(|a| a.tracks.contains(&track));
         let path = self.track(track).map(|t| t.file_path().to_path_buf());
@@ -211,7 +211,7 @@ impl Aurora {
     fn menu_origin_items(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let Some(menu) = &self.menu else { return Vec::new() };
         let (tracks, rows) = (menu.tracks.clone(), menu.rows.clone());
-        let first = tracks.first().copied().unwrap_or(0);
+        let first = tracks.first().copied().unwrap_or_default();
         let mut items = Vec::new();
         match menu.origin {
             MenuOrigin::Playlist { playlist } => {

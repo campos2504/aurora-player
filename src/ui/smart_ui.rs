@@ -66,7 +66,7 @@ impl Aurora {
         }
     }
 
-    pub fn smart_rows(&self, i: usize) -> Vec<usize> {
+    pub fn smart_rows(&self, i: usize) -> Vec<TrackIx> {
         let Some(pl) = self.st.smart_playlists.get(i) else { return Vec::new() };
         pl.evaluate(&self.library, &self.smart_stats())
     }

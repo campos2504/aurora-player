@@ -67,7 +67,7 @@ impl Aurora {
 
     /// Capa grande, título, favoritar, estrelas e selos (qualidade, saída, ano, gênero, EQ, cast).
     fn render_track_info(&self, track: &Track, cover_size: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let idx = self.now.as_ref().map(|n| n.track).unwrap_or(0);
+        let idx = self.now.as_ref().map(|n| n.track).unwrap_or_default();
         let fav = self.is_favorite(idx);
         div()
             .flex()

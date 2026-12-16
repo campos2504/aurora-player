@@ -6,8 +6,19 @@ use std::path::PathBuf;
 use std::sync::Arc;
 
 use aurora_player::equalizer::EqPreset;
-use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, ModalKind, Page, Popover, SleepTimer, SortKey, bind_keys};
+use aurora_player::library::TrackIx;
+use aurora_player::ui::{
+    Aurora, ContextMenu, MenuOrigin, ModalKind, Page, Popover, RowIx, SleepTimer, SortKey, bind_keys,
+};
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
+
+fn ix(i: usize) -> TrackIx {
+    TrackIx::new(i)
+}
+
+fn ixs(v: &[usize]) -> Vec<TrackIx> {
+    v.iter().map(|&i| ix(i)).collect()
+}
 
 fn composite(image: &image::RgbaImage) -> image::RgbaImage {
     // Simula o papel de parede desfocado atrás da janela translúcida.
@@ -68,10 +79,10 @@ fn main() {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
                 if app.now.is_none() {
-                    let items: Vec<usize> = (0..app.library.tracks.len()).collect();
+                    let items: Vec<TrackIx> = app.library.ixs().collect();
                     app.queue.set(items, 0);
-                    app.start_track(0, std::time::Duration::from_secs(9), true, cx);
-                    app.toggle_favorite(2);
+                    app.start_track(ix(0), std::time::Duration::from_secs(9), true, cx);
+                    app.toggle_favorite(ix(2));
                 }
                 app.popover = None;
                 app.menu = None;
@@ -119,17 +130,17 @@ fn main() {
                     app.menu = Some(ContextMenu {
                         position: gpui::point(px(620.0), px(380.0)),
                         tracks: vec![first],
-                        rows: vec![0],
+                        rows: vec![RowIx(0)],
                         origin: MenuOrigin::Library,
                         show_playlists: false,
                     });
                 }
                 if name.starts_with("09") || name.starts_with("10") || name.starts_with("11") {
                     app.refresh_rows();
-                    app.selection.set([1, 2, 4]);
+                    app.selection.set([1, 2, 4].map(RowIx));
                 }
                 if *name == "10-multi-menu" {
-                    app.open_row_menu(2, gpui::point(px(620.0), px(330.0)), cx);
+                    app.open_row_menu(RowIx(2), gpui::point(px(620.0), px(330.0)), cx);
                 }
                 if *name == "16-smart-editor" {
                     app.open_smart_editor(Some(3), window, cx);
@@ -197,7 +208,7 @@ fn main() {
     composite(&image).save(dir.join("13-queue-dropped.png")).unwrap();
 
     // Editor de tags: uma faixa e o álbum inteiro (campos diferentes aparecem como "(vários)").
-    for (name, tracks) in [("25-tag-editor", vec![0]), ("26-tag-editor-bulk", vec![0, 1, 2, 3])] {
+    for (name, tracks) in [("25-tag-editor", ixs(&[0])), ("26-tag-editor-bulk", ixs(&[0, 1, 2, 3]))] {
         cx.update_window(window.into(), |view, window, cx| {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
@@ -335,30 +346,30 @@ fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: 
         });
     }
     shot(cx, window, dir, "43-playlist", |app, _, cx| {
-        app.create_playlist("Estrada".into(), vec![3, 1, 4, 5], cx);
+        app.create_playlist("Estrada".into(), ixs(&[3, 1, 4, 5]), cx);
         app.page = Page::Playlist(0);
     });
     shot(cx, window, dir, "44-playlist-menu", |app, _, cx| {
         app.page = Page::Playlist(0);
         app.refresh_rows();
-        app.open_row_menu(1, point(px(620.0), px(420.0)), cx);
+        app.open_row_menu(RowIx(1), point(px(620.0), px(420.0)), cx);
     });
     shot(cx, window, dir, "45-queue-menu", |app, _, cx| {
         app.page = Page::Queue;
         app.refresh_rows();
-        app.open_row_menu(2, point(px(620.0), px(300.0)), cx);
+        app.open_row_menu(RowIx(2), point(px(620.0), px(300.0)), cx);
     });
     shot(cx, window, dir, "46-menu-playlists", |app, _, cx| {
         app.page = Page::Songs;
         app.refresh_rows();
-        app.open_row_menu(0, point(px(620.0), px(300.0)), cx);
+        app.open_row_menu(RowIx(0), point(px(620.0), px(300.0)), cx);
         if let Some(m) = &mut app.menu {
             m.show_playlists = true;
         }
     });
     shot(cx, window, dir, "47-modal-new", |app, window, cx| {
         app.page = Page::Songs;
-        app.open_modal(ModalKind::NewPlaylist { tracks: vec![0, 1] }, window, cx);
+        app.open_modal(ModalKind::NewPlaylist { tracks: ixs(&[0, 1]) }, window, cx);
     });
     shot(cx, window, dir, "48-modal-delete", |app, window, cx| {
         app.page = Page::Playlist(0);
@@ -440,7 +451,7 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
         view.downcast::<Aurora>().unwrap().update(cx, |app, cx| {
             app.close_smart_editor(window, cx);
             app.page = Page::Songs;
-            app.open_tag_editor(vec![0, 1, 2, 3], window, cx);
+            app.open_tag_editor(ixs(&[0, 1, 2, 3]), window, cx);
         })
     })
     .unwrap();

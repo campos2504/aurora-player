@@ -6,8 +6,6 @@ mod grid;
 mod queue;
 mod tracks;
 
-use std::sync::Arc;
-
 use gpui::{
     AnyElement, ClickEvent, Context, Div, ElementId, Entity, MouseButton, MouseDownEvent, Stateful, StyleRefinement,
     Window, div, prelude::*, px,
@@ -36,10 +34,10 @@ impl Aurora {
     fn list_row(
         &self,
         id: impl Into<ElementId>,
-        row: usize,
+        row: RowIx,
         source: DragSource,
         cx: &mut Context<Self>,
-        activate: fn(&mut Aurora, usize, &mut Context<Aurora>),
+        activate: fn(&mut Aurora, RowIx, &mut Context<Aurora>),
     ) -> Stateful<Div> {
         let drag = self.drag_value(row, source);
         div()
@@ -79,14 +77,14 @@ impl Aurora {
 
     /// Botão esquerdo pressionado numa linha. Numa linha já selecionada sem modificadores
     /// a seleção só se reduz ao soltar (`release_row`), para permitir arrastar o grupo.
-    fn press_row(&mut self, row: usize, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+    fn press_row(&mut self, row: RowIx, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         let m = ev.modifiers;
         if m.shift || m.secondary(cx) || !self.selection.contains(row) {
             self.click_row(row, m, cx);
         }
     }
 
-    fn release_row(&mut self, row: usize, ev: &ClickEvent, cx: &mut Context<Self>) {
+    fn release_row(&mut self, row: RowIx, ev: &ClickEvent, cx: &mut Context<Self>) {
         let m = ev.modifiers();
         if ev.click_count() == 1 && !m.shift && !m.secondary(cx) && self.selection.len() > 1 {
             self.selection.select_only(row);
@@ -97,8 +95,8 @@ impl Aurora {
     /// O que é arrastado a partir de uma linha: a seleção inteira, se a linha fizer parte dela.
     /// A seleção é convertida uma vez por quadro (`drag_payload`), não uma vez por linha
     /// visível: com 50 mil linhas selecionadas isso deixava cada quadro 6× mais lento.
-    fn drag_value(&self, row: usize, source: DragSource) -> DraggedTracks {
-        let (rows, tracks): (Arc<[usize]>, Arc<[usize]>) = match (&self.drag_payload, self.selection.contains(row)) {
+    fn drag_value(&self, row: RowIx, source: DragSource) -> DraggedTracks {
+        let (rows, tracks): DragPayload = match (&self.drag_payload, self.selection.contains(row)) {
             (Some((rows, tracks)), true) => (rows.clone(), tracks.clone()),
             _ => (vec![row].into(), self.row_track(row).into_iter().collect::<Vec<_>>().into()),
         };
