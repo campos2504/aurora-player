@@ -27,6 +27,7 @@ impl Aurora {
                 Popover::Speed => self.render_speed(theme, cx),
                 Popover::Sleep => self.render_sleep(theme, cx),
                 Popover::Cast => self.render_cast(theme, cx),
+                Popover::Output => self.render_output_menu(theme, cx),
             });
         }
         if self.menu.is_some() {
