@@ -97,8 +97,8 @@ impl Aurora {
                     .when_some(self.output_label(), |el, l| el.child(chip(l, theme)))
                     .when_some(track.year, |el, y| el.child(chip(y.to_string(), theme)))
                     .when(!track.genre.is_empty(), |el| el.child(chip(track.genre.clone(), theme)))
-                    .when(self.st.eq_enabled && !self.is_casting(), |el| {
-                        el.child(chip(format!("EQ {}", self.st.eq_preset), theme))
+                    .when(self.eq.enabled() && !self.is_casting(), |el| {
+                        el.child(chip(format!("EQ {}", self.eq.preset().name()), theme))
                     })
                     .children(self.cast_chip(theme)),
             );

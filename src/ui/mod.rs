@@ -34,7 +34,8 @@ use gpui::{
 };
 
 use crate::audio::{AudioEngine, EngineEvent};
-use crate::dsp::{EQ_BANDS, EQ_PRESETS, Spectrum};
+use crate::dsp::{EQ_BANDS, Spectrum};
+use crate::equalizer::{EqPreset, Equalizer};
 use crate::library::{self, Library, ScanProgress, Track, fold};
 use crate::loudness;
 use crate::lyrics::{self, Lyrics};
@@ -258,6 +259,7 @@ pub struct Aurora {
     pub st: PersistedState,
     pub queue: Queue,
     pub engine: AudioEngine,
+    pub eq: Equalizer,
     pub spectrum: Spectrum,
     pub lyrics: Option<(PathBuf, Lyrics)>,
     pub lyrics_scroll: UniformListScrollHandle,
@@ -328,11 +330,7 @@ impl Aurora {
         let mut engine = AudioEngine::with_output(st.output_device.clone(), st.bit_perfect);
         engine.set_volume(if st.muted { 0.0 } else { st.volume });
         engine.set_speed(st.speed);
-        engine.params.set_enabled(st.eq_enabled);
-        engine.params.set_preamp(st.eq_preamp);
-        for (i, g) in st.eq_gains.iter().enumerate() {
-            engine.params.set_gain(i, *g);
-        }
+        let eq = Equalizer::from_state(engine.dsp_params(), &st);
 
         // O cache da biblioteca (dezenas de MB com 50 mil faixas) é lido em segundo plano;
         // a fila salva é restaurada quando ele for aplicado (`replace_library`).
@@ -366,6 +364,7 @@ impl Aurora {
             library,
             queue,
             engine,
+            eq,
             spectrum: Spectrum::new(64),
             lyrics: None,
             lyrics_scroll: UniformListScrollHandle::new(),
@@ -526,6 +525,7 @@ impl Aurora {
         };
         self.st.shuffle = self.queue.shuffle;
         self.st.repeat = self.queue.repeat;
+        self.eq.save_to(&mut self.st);
         self.st.save();
         self.dirty = false;
         self.last_save = Instant::now();
@@ -772,33 +772,9 @@ impl Aurora {
         cx.notify();
     }
 
-    /// Ganho de normalização (dB) para a faixa, conforme o modo escolhido.
-    /// Prefere tags ReplayGain; sem elas, usa a loudness medida pelo Aurora.
+    /// Ganho de normalização (dB) da faixa, conforme o modo escolhido.
     pub fn gain_for(&self, idx: usize) -> Option<f32> {
-        let t = self.library.tracks.get(idx)?;
-        match self.st.normalization {
-            Normalization::Off => None,
-            Normalization::Track => t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak))),
-            Normalization::Album => t
-                .replay_gain_album_db
-                .or_else(|| self.album_gain(idx))
-                .or_else(|| t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak)))),
-        }
-    }
-
-    fn album_gain(&self, idx: usize) -> Option<f32> {
-        let key = self.library.tracks.get(idx)?.album_key();
-        let album = self.library.albums.iter().find(|a| a.tracks.contains(&idx))?;
-        let members = album.tracks.iter().map(|&i| &self.library.tracks[i]).filter(|t| t.album_key() == key);
-        let measured: Vec<(f32, u64, Option<f32>)> =
-            members.filter_map(|t| t.loudness_lufs.map(|l| (l, t.duration_ms, t.peak))).collect();
-        if measured.len() < album.tracks.len() {
-            return None;
-        }
-        let lufs = loudness::album_lufs(measured.iter().map(|&(l, d, _)| (l, d)))?;
-        let peak =
-            measured.iter().filter_map(|m| m.2).fold(None, |acc: Option<f32>, p| Some(acc.map_or(p, |a| a.max(p))));
-        Some(loudness::gain_for(lufs, peak))
+        loudness::normalization_gain(&self.library, self.st.normalization, idx)
     }
 
     /// Prepara a transição para a próxima faixa perto do fim da atual:
@@ -1675,43 +1651,29 @@ impl Aurora {
     // ───────────────────────────── equalizador ─────────────────────────────
 
     pub fn set_eq_enabled(&mut self, on: bool) {
-        self.st.eq_enabled = on;
-        self.engine.params.set_enabled(on);
+        self.eq.set_enabled(on);
         self.mark_dirty();
     }
 
     pub fn set_eq_gain(&mut self, band: usize, db: f32) {
-        let db = (db * 2.0).round() / 2.0;
-        if band < EQ_BANDS {
-            self.st.eq_gains[band] = db;
-            self.engine.params.set_gain(band, db);
-            self.st.eq_preset = "Personalizado".into();
-            if !self.st.eq_enabled {
-                self.set_eq_enabled(true);
-            }
+        if self.eq.set_band(band, db) {
             self.mark_dirty();
         }
     }
 
     pub fn set_preamp(&mut self, db: f32) {
-        let db = (db * 2.0).round() / 2.0;
-        self.st.eq_preamp = db;
-        self.engine.params.set_preamp(db);
+        self.eq.set_preamp(db);
         self.mark_dirty();
     }
 
-    pub fn apply_preset(&mut self, name: &str) {
-        if let Some((n, gains)) = EQ_PRESETS.iter().find(|(n, _)| *n == name) {
-            for (i, g) in gains.iter().enumerate() {
-                self.st.eq_gains[i] = *g;
-                self.engine.params.set_gain(i, *g);
-            }
-            // Evita clipping: compensa o maior reforço com pré-amplificação negativa.
-            let max = gains.iter().copied().fold(0.0f32, f32::max);
-            self.set_preamp(-(max * 0.5).round());
-            self.st.eq_preset = n.to_string();
-            self.set_eq_enabled(true);
-        }
+    pub fn apply_preset(&mut self, preset: EqPreset) {
+        self.eq.apply_preset(preset);
+        self.mark_dirty();
+    }
+
+    pub fn reset_equalizer(&mut self) {
+        self.eq.reset();
+        self.mark_dirty();
     }
 
     // ───────────────────────────── ciclo ─────────────────────────────

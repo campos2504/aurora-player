@@ -5,6 +5,7 @@ pub mod audio;
 pub mod cast;
 pub mod clock;
 pub mod dsp;
+pub mod equalizer;
 pub mod folders;
 pub mod formats;
 pub mod fsutil;

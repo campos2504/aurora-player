@@ -114,7 +114,7 @@ pub struct AudioEngine {
     _sink: Option<MixerDeviceSink>,
     decks: Vec<Deck>,
     active: usize,
-    pub params: Arc<DspParams>,
+    params: Arc<DspParams>,
     pub analyzer: Arc<Analyzer>,
     next_generation: u64,
     current: Option<Item>,
@@ -211,6 +211,11 @@ impl AudioEngine {
 
     /// A thread de áudio está consumindo o mixer: sem aviso de perda e com batimento recente
     /// (logo depois de abrir, ainda sem batimento, damos um segundo de tolerância).
+    /// Parâmetros de DSP lidos pela thread de áudio (para o [`crate::equalizer::Equalizer`]).
+    pub fn dsp_params(&self) -> Arc<DspParams> {
+        self.params.clone()
+    }
+
     pub fn stream_alive(&self) -> bool {
         let lost = self.lost.load(Ordering::Acquire);
         if self.mixer.is_none() || (lost != 0 && lost == self.stream_generation) {

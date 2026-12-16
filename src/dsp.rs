@@ -38,6 +38,12 @@ pub struct DspParams {
     version: AtomicU64,
 }
 
+impl Default for DspParams {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
 impl DspParams {
     pub fn new() -> Self {
         Self {
@@ -331,6 +337,12 @@ pub struct Analyzer {
 struct AnalyzerBuf {
     data: Vec<f32>,
     write: usize,
+}
+
+impl Default for Analyzer {
+    fn default() -> Self {
+        Self::new()
+    }
 }
 
 impl Analyzer {

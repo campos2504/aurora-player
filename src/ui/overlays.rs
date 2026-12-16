@@ -143,10 +143,11 @@ impl Aurora {
     // ───────────────────────────── equalizador ─────────────────────────────
 
     fn render_equalizer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let enabled = self.st.eq_enabled;
+        let enabled = self.eq.enabled();
         let mut presets = div().flex().flex_wrap().gap(px(6.0));
         for (name, _) in EQ_PRESETS {
-            let active = self.st.eq_preset == *name;
+            let preset = EqPreset::Named(name);
+            let active = self.eq.preset() == preset;
             presets = presets.child(
                 div()
                     .id(SharedString::from(format!("preset-{name}")))
@@ -163,20 +164,20 @@ impl Aurora {
                     })
                     .child(*name)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.apply_preset(name);
+                        this.apply_preset(preset);
                         cx.notify()
                     })),
             );
         }
 
         let mut bands = div().flex().items_end().gap(px(6.0)).h(px(190.0));
-        bands = bands.child(self.eq_slider("preamp", "PRÉ", self.st.eq_preamp, Drag::Preamp, enabled, theme, cx));
+        bands = bands.child(self.eq_slider("preamp", "PRÉ", self.eq.preamp(), Drag::Preamp, enabled, theme, cx));
         bands = bands.child(div().w(px(1.0)).h(px(150.0)).mb(px(26.0)).mx(px(4.0)).bg(theme.border));
         for (i, label) in EQ_LABELS.iter().enumerate() {
             bands = bands.child(self.eq_slider(
                 SharedString::from(format!("band-{i}")),
                 label,
-                self.st.eq_gains[i],
+                self.eq.gain(i),
                 Drag::EqBand(i),
                 enabled,
                 theme,
@@ -201,8 +202,7 @@ impl Aurora {
                     .child(div().flex_1().text_size(px(16.0)).font_weight(FontWeight::BOLD).child("Equalizador"))
                     .child(pill_button("eq-reset", Some(Icon::Refresh), "Zerar", false, theme).on_click(cx.listener(
                         |this, _, _, cx| {
-                            this.apply_preset("Flat");
-                            this.set_preamp(0.0);
+                            this.reset_equalizer();
                             cx.notify()
                         },
                     )))
@@ -211,7 +211,7 @@ impl Aurora {
                             .id("eq-toggle")
                             .cursor_pointer()
                             .on_click(cx.listener(|this, _, _, cx| {
-                                let on = !this.st.eq_enabled;
+                                let on = !this.eq.enabled();
                                 this.set_eq_enabled(on);
                                 cx.notify()
                             }))

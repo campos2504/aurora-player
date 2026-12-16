@@ -1022,11 +1022,11 @@ impl Aurora {
                 "set-eq",
                 "Equalizador",
                 "10 bandas com presets e pré-amplificação (⌘/Ctrl+E).",
-                self.st.eq_enabled,
+                self.eq.enabled(),
                 theme,
                 cx,
                 |a| {
-                    let on = !a.st.eq_enabled;
+                    let on = !a.eq.enabled();
                     a.set_eq_enabled(on);
                 },
             ));

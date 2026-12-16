@@ -493,13 +493,13 @@ impl Aurora {
                 .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
             )
             .child(drag_region().flex_1().h_full())
-            .when(self.st.eq_enabled, |el| {
+            .when(self.eq.enabled(), |el| {
                 el.child(
                     badge(Icon::Sliders, theme.accent, theme.accent_alpha(0.16))
                         .id("eq-badge")
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
-                        .child(format!("EQ · {}", self.st.eq_preset))
+                        .child(format!("EQ · {}", self.eq.preset().name()))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.popover = Some(Popover::Equalizer);
                             cx.notify()

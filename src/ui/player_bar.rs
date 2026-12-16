@@ -236,7 +236,7 @@ impl Aurora {
                     "btn-eq",
                     Icon::Sliders,
                     16.0,
-                    on(self.st.eq_enabled || self.popover == Some(Popover::Equalizer)),
+                    on(self.eq.enabled() || self.popover == Some(Popover::Equalizer)),
                     theme,
                 )
                 .tip("Equalizador")

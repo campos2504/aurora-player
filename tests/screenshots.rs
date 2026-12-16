@@ -5,6 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use aurora_player::equalizer::EqPreset;
 use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, ModalKind, Page, Popover, SleepTimer, SortKey, bind_keys};
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 
@@ -71,7 +72,6 @@ fn main() {
                     app.queue.set(items, 0);
                     app.start_track(0, std::time::Duration::from_secs(9), true, cx);
                     app.toggle_favorite(2);
-                    app.st.eq_preset = "Rock".into();
                 }
                 app.popover = None;
                 app.menu = None;
@@ -109,7 +109,7 @@ fn main() {
                 app.accent = app.target_accent;
                 app.last_lyric_line = Some(2);
                 if *name == "07-equalizer" {
-                    app.apply_preset("Rock");
+                    app.apply_preset(EqPreset::from_name("Rock"));
                     app.popover = Some(Popover::Equalizer);
                 }
                 app.refresh_rows();
