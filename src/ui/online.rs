@@ -163,7 +163,7 @@ impl Aurora {
             }
         };
         let Some((key, query)) = next else {
-            self.covers_idle(cx);
+            self.covers_idle();
             return;
         };
         self.online.busy = true;
@@ -197,11 +197,11 @@ impl Aurora {
                 *n += 1;
             }
             if self.apply_cover(&key, &path, accent) && self.online.unsaved >= SAVE_EVERY {
-                self.save_library_cache(cx);
+                self.save_library_cache();
             }
         }
         let db = self.online.db.clone();
-        cx.background_executor().spawn(async move { db.save() }).detach();
+        db.save();
         cx.notify();
     }
 
@@ -230,9 +230,9 @@ impl Aurora {
         }
     }
 
-    fn covers_idle(&mut self, cx: &mut Context<Self>) {
+    fn covers_idle(&mut self) {
         if self.online.unsaved > 0 {
-            self.save_library_cache(cx);
+            self.save_library_cache();
         }
         if let Some(n) = self.online.batch.take() {
             self.notify_toast(if n == 0 {
@@ -243,14 +243,14 @@ impl Aurora {
         }
     }
 
-    fn save_library_cache(&mut self, cx: &mut Context<Self>) {
+    fn save_library_cache(&mut self) {
         // Durante a varredura, o resultado dela grava o cache (e as capas são reaplicadas).
         if self.scan.is_some() {
             return;
         }
         self.online.unsaved = 0;
         let tracks = self.library.tracks.clone();
-        cx.background_executor().spawn(async move { Library::save_tracks_cache(tracks) }).detach();
+        Library::save_tracks_cache(tracks);
     }
 
     /// Depois de uma varredura: reaplica as capas já baixadas e enfileira os álbuns que faltam.
@@ -267,7 +267,7 @@ impl Aurora {
         }
         if changed {
             self.covers_changed();
-            self.save_library_cache(cx);
+            self.save_library_cache();
         }
         self.queue_missing_covers(false, cx);
     }

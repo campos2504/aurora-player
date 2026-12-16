@@ -288,7 +288,7 @@ pub struct Aurora {
 
 impl Aurora {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
-        let st = PersistedState::load();
+        let (st, state_warning) = PersistedState::load();
         let mut engine = AudioEngine::new();
         engine.set_volume(if st.muted { 0.0 } else { st.volume });
         engine.set_speed(st.speed);
@@ -387,8 +387,12 @@ impl Aurora {
             let pos = Duration::from_millis(app.st.last_position_ms);
             app.start_track(idx, pos, true, cx);
         }
+        if let Some(msg) = state_warning {
+            app.notify_toast(msg);
+        }
         cx.on_app_quit(|app, _| {
             app.persist();
+            crate::fsutil::flush();
             async {}
         })
         .detach();
@@ -439,8 +443,13 @@ impl Aurora {
     }
 
     fn persist(&mut self) {
-        self.st.last_queue = self.queue.items.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
-        self.st.last_index = self.queue.pos;
+        // Antes da biblioteca carregar a fila ainda está vazia: não apaga a fila salva.
+        let queue_pending = self.queue.items.is_empty() && self.scan.is_some();
+        if !queue_pending {
+            self.st.last_queue =
+                self.queue.items.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+            self.st.last_index = self.queue.pos;
+        }
         self.st.last_position_ms = if self.engine.is_loaded() { self.position_ms() } else { 0 };
         self.st.shuffle = self.queue.shuffle;
         self.st.repeat = self.queue.repeat;
@@ -706,6 +715,11 @@ impl Aurora {
             return;
         }
         let remaining = duration.saturating_sub(self.position_ms());
+        // Longe do fim não há nada a preparar: evita clonar a fila a cada quadro.
+        let window_ms = (self.st.crossfade_secs * 1000.0).max(6_000.0) as u64;
+        if remaining > window_ms {
+            return;
+        }
         let mut peek = self.queue.clone();
         let Some(next) = peek.next(false) else { return };
         let Some(next_track) = self.library.tracks.get(next) else { return };
@@ -1428,7 +1442,7 @@ impl Aurora {
                 }
                 done += results.len();
                 let keep_going = this
-                    .update(cx, |app, cx| {
+                    .update(cx, |app, _| {
                         if app.analysis_generation != generation {
                             return false;
                         }
@@ -1445,7 +1459,7 @@ impl Aurora {
                         app.analysis = Some((done, total));
                         if done % 40 < 4 {
                             let tracks = app.library.tracks.clone();
-                            cx.background_executor().spawn(async move { Library::save_tracks_cache(tracks) }).detach();
+                            Library::save_tracks_cache(tracks);
                         }
                         true
                     })
@@ -1458,7 +1472,7 @@ impl Aurora {
                 if app.analysis_generation == generation {
                     app.analysis = None;
                     let tracks = app.library.tracks.clone();
-                    cx.background_executor().spawn(async move { Library::save_tracks_cache(tracks) }).detach();
+                    Library::save_tracks_cache(tracks);
                     cx.notify();
                 }
             });
