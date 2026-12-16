@@ -604,6 +604,17 @@ impl Aurora {
         cx.notify();
     }
 
+    /// Recarrega a faixa em `pos` (tocando ou pausada) sem perder a contagem nas estatísticas
+    /// (troca da saída de áudio ou do aparelho de transmissão).
+    fn reload_track(&mut self, now: NowPlaying, pos: Duration, paused: bool, cx: &mut Context<Self>) {
+        self.start_track(now.track, pos, paused, cx);
+        if let Some(n) = &mut self.playback.now
+            && n.track == now.track
+        {
+            n.counted = now.counted;
+        }
+    }
+
     fn playback_config(&self) -> PlaybackConfig {
         PlaybackConfig::from_state(&self.st)
     }

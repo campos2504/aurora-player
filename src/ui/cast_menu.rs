@@ -63,14 +63,8 @@ impl Aurora {
         }
         self.playback.output.pause();
         self.cast.session = Some(CastSession::connect(device, local_ip));
-        if let Some(idx) = self.playback.now.as_ref().map(|n| n.track) {
-            let counted = self.playback.now.as_ref().is_some_and(|n| n.counted);
-            self.start_track(idx, pos, !was_playing, cx);
-            if let Some(n) = &mut self.playback.now
-                && n.track == idx
-            {
-                n.counted = counted;
-            }
+        if let Some(now) = self.playback.now {
+            self.reload_track(now, pos, !was_playing, cx);
         }
         self.cast_sync_media();
         cx.notify();
@@ -86,13 +80,8 @@ impl Aurora {
         if let Some(server) = self.cast.server.take() {
             server.clear();
         }
-        if resume && let Some((idx, counted)) = self.playback.now.as_ref().map(|n| (n.track, n.counted)) {
-            self.start_track(idx, pos, true, cx);
-            if let Some(n) = &mut self.playback.now
-                && n.track == idx
-            {
-                n.counted = counted;
-            }
+        if resume && let Some(now) = self.playback.now {
+            self.reload_track(now, pos, true, cx);
         }
         self.sync_media_playback();
         cx.notify();
@@ -115,11 +104,7 @@ impl Aurora {
         let (Some(mime), Some(server)) = (mime, self.cast.server.clone()) else {
             // Sem transcodificação: formatos que o receptor não lê são pulados.
             self.notify_toast("Formato não suportado no Chromecast");
-            if self.playback.note_failure()
-                && let Some(next) = self.playback.queue.next(true)
-            {
-                self.start_track(next, Duration::ZERO, paused, cx);
-            }
+            self.skip_failed_track(paused, cx);
             cx.notify();
             return true;
         };
@@ -150,6 +135,15 @@ impl Aurora {
 
         self.became_current(idx, start, !paused, cx);
         true
+    }
+
+    /// A faixa não tocou no aparelho: passa para a seguinte (até o limite de falhas seguidas).
+    fn skip_failed_track(&mut self, paused: bool, cx: &mut Context<Self>) {
+        if self.playback.note_failure()
+            && let Some(next) = self.playback.queue.next(true)
+        {
+            self.start_track(next, Duration::ZERO, paused, cx);
+        }
     }
 
     pub(super) fn cast_toggle_play(&mut self, cx: &mut Context<Self>) -> bool {
@@ -288,11 +282,7 @@ impl Aurora {
                 Event::Failed(reason) => {
                     let title = self.current_track().map(|t| t.title.clone()).unwrap_or_default();
                     self.notify_toast(format!("Não foi possível tocar “{title}”: {reason}"));
-                    if self.playback.note_failure()
-                        && let Some(next) = self.playback.queue.next(true)
-                    {
-                        self.start_track(next, Duration::ZERO, false, cx);
-                    }
+                    self.skip_failed_track(false, cx);
                 }
                 Event::Disconnected(err) => {
                     let was_connected = self.cast.session.as_ref().is_some_and(|s| s.connected);

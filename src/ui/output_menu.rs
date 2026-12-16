@@ -118,7 +118,7 @@ impl Aurora {
     /// Reabre a saída com as escolhas atuais e retoma a faixa na mesma posição e estado.
     fn apply_output(&mut self, cx: &mut Context<Self>) {
         let loaded = self.playback.output.is_loaded();
-        let resume = self.playback.now.as_ref().filter(|_| loaded).map(|n| (n.track, n.counted));
+        let resume = self.playback.now.filter(|_| loaded);
         let playing = loaded && !self.playback.output.is_paused();
         let pos = self.playback.output.position();
         self.playback.transition = None;
@@ -127,19 +127,14 @@ impl Aurora {
             cx.notify();
             return;
         }
-        if let Some((idx, counted)) = resume {
+        if let Some(now) = resume {
             if self.is_casting() {
                 // Transmitindo, o motor local só guarda a faixa pausada.
-                if let Some(media) = self.track(idx).map(|t| t.media()) {
-                    let _ = self.playback.output.load(media, pos, true, self.gain_for(idx));
+                if let Some(media) = self.track(now.track).map(|t| t.media()) {
+                    let _ = self.playback.output.load(media, pos, true, self.gain_for(now.track));
                 }
             } else {
-                self.start_track(idx, pos, !playing, cx);
-                if let Some(n) = &mut self.playback.now
-                    && n.track == idx
-                {
-                    n.counted = counted;
-                }
+                self.reload_track(now, pos, !playing, cx);
             }
         }
         cx.notify();
