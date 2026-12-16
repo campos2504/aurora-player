@@ -1,4 +1,4 @@
-//! Integração com o sistema operacional: teclas de mídia e "Tocando agora"
+//! Desktop: teclas de mídia e "Tocando agora" via souvlaki
 //! (MPRemoteCommandCenter no macOS, SMTC no Windows, MPRIS no Linux).
 
 use std::ffi::c_void;
@@ -7,17 +7,7 @@ use std::time::Duration;
 
 use souvlaki::{MediaControlEvent, MediaControls, MediaMetadata, MediaPlayback, MediaPosition, PlatformConfig};
 
-pub enum MediaCommand {
-    Play,
-    Pause,
-    Toggle,
-    Next,
-    Previous,
-    Stop,
-    SeekBy(f64),
-    SetPosition(Duration),
-    SetVolume(f64),
-}
+use super::MediaCommand;
 
 pub struct SystemMedia {
     controls: MediaControls,

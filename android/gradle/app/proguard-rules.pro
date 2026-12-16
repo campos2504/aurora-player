@@ -9,3 +9,6 @@
 
 # Keep NativeActivity since it is referenced by name in AndroidManifest.xml.
 -keep class android.app.NativeActivity { *; }
+
+# Ponte JNI do Aurora (métodos chamados pelo Rust por nome).
+-keep class dev.aurora.player.AuroraMedia { *; }

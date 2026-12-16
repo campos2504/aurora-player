@@ -1498,6 +1498,7 @@ impl Aurora {
                 MediaCommand::SeekBy(s) => self.seek_by(s),
                 MediaCommand::SetPosition(p) => self.seek_to(p),
                 MediaCommand::SetVolume(v) => self.set_volume(v as f32),
+                MediaCommand::Duck(ducked) => self.playback.output.set_ducked(ducked),
             }
         }
         changed

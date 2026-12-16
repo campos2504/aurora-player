@@ -85,6 +85,9 @@ impl Aurora {
             } else if this.smart.editor.is_some() || this.smart.confirm_delete.is_some() {
                 this.smart.confirm_delete = None;
                 this.close_smart_editor(window, cx);
+            } else if this.browse.history.is_empty() {
+                // Nada para voltar: no Android o "Voltar" segue para a Activity (app vai para o fundo).
+                cx.propagate();
             } else {
                 this.go_back(cx);
             }

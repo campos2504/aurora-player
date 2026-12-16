@@ -37,6 +37,9 @@ struct DspSource<S: Source> {
 
 const FADE_BLOCK: u32 = 64;
 
+/// Ganho enquanto o sistema pede para abaixar o volume (≈ −14 dB, como o "duck" do Android).
+const DUCK_GAIN: f32 = 0.2;
+
 impl<S: Source> Iterator for DspSource<S> {
     type Item = rodio::Sample;
 
@@ -128,6 +131,8 @@ pub struct AudioEngine {
     /// Evento já detectado mas ainda não entregue (ex.: `Ended` logo após `Advanced`).
     pending: Option<EngineEvent>,
     volume: f32,
+    /// Volume abaixado temporariamente a pedido do sistema (outro app falando por cima).
+    ducked: bool,
     speed: f32,
     pub device_error: Option<String>,
     /// Dispositivo escolhido pelo usuário (`None` = padrão do sistema).
@@ -176,6 +181,7 @@ impl AudioEngine {
             fading_out: None,
             pending: None,
             volume: 1.0,
+            ducked: false,
             speed: 1.0,
             device_error: None,
             device,
@@ -321,11 +327,8 @@ impl AudioEngine {
 
     fn player_volume(&self) -> f32 {
         // Bit-perfect: ganho exatamente 1.0 (o volume fica no DAC); só o mudo continua valendo.
-        if self.bit_perfect {
-            if self.volume > 0.0 { 1.0 } else { 0.0 }
-        } else {
-            perceptual(self.volume)
-        }
+        let volume = if self.bit_perfect { if self.volume > 0.0 { 1.0 } else { 0.0 } } else { perceptual(self.volume) };
+        if self.ducked { volume * DUCK_GAIN } else { volume }
     }
 
     fn player_speed(&self) -> f32 {
@@ -566,6 +569,15 @@ impl AudioEngine {
         }
     }
 
+    /// Abaixa (ou devolve) o volume temporariamente, sem mexer no volume escolhido pelo usuário.
+    pub fn set_ducked(&mut self, ducked: bool) {
+        log::info!("saída: volume {}", if ducked { "abaixado (duck)" } else { "normal" });
+        self.ducked = ducked;
+        for d in &self.decks {
+            d.player.set_volume(self.player_volume());
+        }
+    }
+
     /// Velocidade de reprodução sem mudar o tom; o `Player` do rodio fica sempre em 1.0 (ele
     /// reamostra, e a voz fica fina). A troca vale na hora, inclusive no meio da faixa.
     pub fn set_speed(&mut self, speed: f32) {
@@ -683,6 +695,18 @@ mod tests {
             let _ = tx.send(());
         });
         rx.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+
+    #[test]
+    fn ducking_lowers_gain_without_touching_volume() {
+        let mut engine = AudioEngine::without_stream(None, false);
+        engine.set_volume(0.8);
+        let normal = engine.player_volume();
+        engine.set_ducked(true);
+        assert!((engine.player_volume() - normal * DUCK_GAIN).abs() < 1e-6);
+        assert_eq!(engine.volume, 0.8);
+        engine.set_ducked(false);
+        assert_eq!(engine.player_volume(), normal);
     }
 
     #[test]

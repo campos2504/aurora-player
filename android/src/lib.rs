@@ -70,4 +70,8 @@ fn android_main(app: android_activity::AndroidApp) {
         aurora_player::start(cx)
     });
     log::info!("android_main: Application.run retornou");
+    // A Activity foi destruída (ex.: app removido dos recentes). O gpui-mobile não reinicia
+    // no mesmo processo (estado global já usado) e o serviço de mídia não deve sobreviver ao
+    // motor: encerra o processo, e a próxima abertura começa do zero.
+    std::process::exit(0);
 }

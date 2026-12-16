@@ -182,7 +182,7 @@ src/
   cast/         Chromecast: descoberta mDNS, protocolo CASTV2, servidor HTTP local
   queue.rs      fila, aleatório e repetição
   lyrics.rs     parser de LRC e letras embutidas
-  media.rs      teclas de mídia / Now Playing do SO (souvlaki)
+  media/        teclas de mídia / Now Playing do SO (souvlaki; MediaSession no Android)
   state.rs      preferências, playlists, favoritos, estatísticas, M3U
   ui/           interface GPUI (barra lateral, páginas, player, overlays, tema)
 ```

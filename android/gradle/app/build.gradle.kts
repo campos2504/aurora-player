@@ -1,5 +1,6 @@
 // Spike: empacota a libaurora.so (cargo-ndk → src/main/jniLibs) com a NativeActivity do gpui-mobile.
-// As classes Java do gpui-mobile são compiladas a partir do checkout do crate (o `build.sh`
+// As classes do Aurora (src/main/java: Activity, serviço de mídia, ponte JNI) entram normalmente;
+// as classes Java do gpui-mobile são compiladas a partir do checkout do crate (o `build.sh`
 // descobre o caminho via `cargo metadata` e passa `-PgpuiMobileSrc=<crate>/src`).
 
 plugins {
@@ -11,7 +12,8 @@ val gpuiMobileSrc: String = (project.findProperty("gpuiMobileSrc") as String?)
 
 android {
     namespace = "dev.aurora.player"
-    compileSdk = 34
+    // A media3 exige compilar contra o SDK 36; o comportamento segue o targetSdk.
+    compileSdk = 36
 
     defaultConfig {
         applicationId = "dev.aurora.player"
@@ -66,4 +68,6 @@ dependencies {
     implementation("androidx.core:core-splashscreen:1.0.1")
     implementation("androidx.biometric:biometric:1.1.0")
     implementation("androidx.media:media:1.7.1")
+    // MediaSession do Aurora (serviço em primeiro plano, notificação, tela de bloqueio).
+    implementation("androidx.media3:media3-session:1.11.1")
 }

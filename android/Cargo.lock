@@ -557,7 +557,7 @@ dependencies = [
 
 [[package]]
 name = "aurora-player"
-version = "0.1.1"
+version = "0.1.2"
 dependencies = [
  "anyhow",
  "dirs 6.0.0",
@@ -566,11 +566,13 @@ dependencies = [
  "gpui-pre",
  "gpui-pre-platform",
  "image",
+ "jni 0.22.5",
  "keyring",
  "lofty",
  "log",
  "md-5 0.11.0",
  "mdns-sd",
+ "ndk-context",
  "notify",
  "rand 0.9.5",
  "raw-window-handle",

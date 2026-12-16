@@ -51,5 +51,5 @@ echo "APK: $HERE/gradle/$APK ($(du -h "$APK" | cut -f1))"
 
 if $INSTALL; then
     adb install -r "$APK"
-    adb shell am start -n dev.aurora.player/dev.gpui.mobile.GpuiActivity
+    adb shell am start -n dev.aurora.player/.AuroraActivity
 fi
