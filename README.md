@@ -98,7 +98,7 @@ O workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) **n�
 - **por tag de versão**: `git tag v0.1.0 && git push --tags` (os arquivos são anexados à Release).
 
 Ele gera:
-- `Aurora-macOS-universal.zip`: `Aurora.app` universal (Apple Silicon + Intel), com assinatura ad-hoc
+- `Aurora-macOS-universal.dmg`: `Aurora.app` universal (Apple Silicon + Intel), com assinatura ad-hoc — abra e arraste para Aplicativos
 - `Aurora-Windows-x64.zip`: `Aurora.exe`
 - `Aurora-Linux-x64.tar.gz`: binário + `.desktop`
 

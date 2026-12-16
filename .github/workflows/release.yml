@@ -27,7 +27,7 @@ jobs:
         run: |
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
-      - name: Montar Aurora.app (binário universal)
+      - name: Montar Aurora.app (binário universal) e o DMG
         run: |
           APP=dist/Aurora.app
           mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
@@ -38,16 +38,21 @@ jobs:
           VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
           sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
           codesign --force --deep --sign - "$APP"
-          cd dist && ditto -c -k --keepParent Aurora.app Aurora-macOS-universal.zip
+          # DMG padrão do Mac: abre como um disco com o app e um atalho para Aplicativos.
+          mkdir -p dist/dmg
+          cp -R "$APP" dist/dmg/
+          ln -s /Applications dist/dmg/Applications
+          hdiutil create -volname "Aurora" -srcfolder dist/dmg -ov -format UDZO -fs HFS+ dist/Aurora-macOS-universal.dmg
+          hdiutil verify dist/Aurora-macOS-universal.dmg
       - uses: actions/upload-artifact@v4
         with:
           name: Aurora-macOS
-          path: dist/Aurora-macOS-universal.zip
+          path: dist/Aurora-macOS-universal.dmg
       - name: Anexar à release
         if: startsWith(github.ref, 'refs/tags/')
         uses: softprops/action-gh-release@v2
         with:
-          files: dist/Aurora-macOS-universal.zip
+          files: dist/Aurora-macOS-universal.dmg
 
   windows:
     name: Windows (x64)
