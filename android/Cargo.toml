@@ -1,0 +1,40 @@
+# Spike: host Android do Aurora via gpui-mobile (NativeActivity + wgpu/Vulkan).
+# Crate separado para não mexer no tipo da lib do desktop (cdylib só aqui).
+[package]
+name = "aurora-android"
+version = "0.1.0"
+edition = "2024"
+license = "MIT"
+publish = false
+
+[lib]
+name = "aurora"
+crate-type = ["cdylib"]
+path = "src/lib.rs"
+
+[target.'cfg(target_os = "android")'.dependencies]
+aurora-player = { path = ".." }
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
+# gpui-mobile não está no crates.io; fixado no commit testado no spike.
+gpui-mobile = { git = "https://github.com/itsbalamurali/gpui-mobile", rev = "391d8b5bf9803020cf6eba09c5d0758d21fd17f5" }
+android-activity = { version = "0.6.1", features = ["native-activity"] }
+android_logger = "0.15"
+log = "0.4"
+
+[profile.release]
+lto = "thin"
+codegen-units = 1
+strip = true
+
+# Sem debuginfo: com ele o APK de debug passa de 1 GB e não cabe no emulador.
+[profile.dev]
+debug = false
+strip = "debuginfo"
+
+[profile.dev.package."*"]
+opt-level = 2
+
+# Com debug_assertions o wgpu liga InstanceFlags::DEBUG e o naga emite `OpSource WGSL`, que o
+# SwiftShader do emulador rejeita (o pipeline nunca fica pronto e a tela não sai do splash).
+[profile.dev.package.wgpu-types]
+debug-assertions = false

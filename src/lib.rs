@@ -13,6 +13,11 @@ pub mod library;
 pub mod library_store;
 pub mod loudness;
 pub mod lyrics;
+#[cfg(not(target_os = "android"))]
+pub mod media;
+// Android (spike): stub sem souvlaki.
+#[cfg(target_os = "android")]
+#[path = "media_android.rs"]
 pub mod media;
 pub mod online;
 pub mod output;
@@ -30,6 +35,7 @@ pub mod watch;
 
 use gpui::App;
 
+#[cfg(not(target_os = "android"))]
 fn init_logging() {
     struct Logger;
     impl log::Log for Logger {
@@ -50,16 +56,20 @@ fn init_logging() {
 }
 
 /// Abre o app e entra no laço de eventos (não retorna até o app fechar).
+#[cfg(not(target_os = "android"))]
 pub fn run() {
     init_logging();
-    gpui_platform::application().with_assets(assets::Assets).run(|cx: &mut App| {
-        ui::bind_keys(cx);
-        cx.on_window_closed(|cx, _| {
-            if cx.windows().is_empty() {
-                cx.quit();
-            }
-        })
-        .detach();
-        ui::open_window(cx);
-    });
+    gpui_platform::application().with_assets(assets::Assets).run(start);
+}
+
+/// Atalhos + janela principal; compartilhado entre o desktop e o host mobile (`android/`).
+pub fn start(cx: &mut App) {
+    ui::bind_keys(cx);
+    cx.on_window_closed(|cx, _| {
+        if cx.windows().is_empty() {
+            cx.quit();
+        }
+    })
+    .detach();
+    ui::open_window(cx);
 }
