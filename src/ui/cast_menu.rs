@@ -311,7 +311,7 @@ impl Aurora {
             devices.insert(0, d.clone());
         }
 
-        let mut list = popover_list("cast-panel", 196.0, 290.0, "Transmitir para", theme);
+        let mut list = popover_list("cast-panel", 290.0, "Transmitir para", theme);
 
         list = list.child(
             picker_row(

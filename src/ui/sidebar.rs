@@ -50,19 +50,39 @@ impl Aurora {
             .child(self.render_sidebar_footer(theme, cx))
     }
 
+    /// Item de navegação; na folha do layout compacto, com altura de alvo de toque.
+    pub(super) fn nav_row(
+        &self,
+        id: impl Into<gpui::ElementId>,
+        ic: Icon,
+        label: SharedString,
+        count: Option<usize>,
+        selected: bool,
+        theme: &Theme,
+    ) -> Stateful<Div> {
+        nav_item(id, ic, label, count, selected, theme)
+            .when(self.layout.compact, |el| el.h(px(super::responsive::TOUCH)).text_size(px(15.0)))
+    }
+
     fn nav_link(&self, target: Page, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (id, ic, label) = target.nav_entry()?;
         let selected = self.browse.page.nav_parent() == target;
         Some(
-            nav_item(id, ic, SharedString::from(label), self.nav_count(target), selected, theme)
+            self.nav_row(id, ic, SharedString::from(label), self.nav_count(target), selected, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(target, cx))),
         )
     }
 
     /// Parte rolável: biblioteca, "para você", playlists inteligentes e playlists.
-    fn render_sidebar_nav(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_sidebar_nav(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let smart = self.render_smart_section(theme, cx).into_any_element();
-        let library: Vec<_> = LIBRARY_NAV.iter().filter_map(|&p| self.nav_link(p, theme, cx)).collect();
+        // Na folha do layout compacto, o que já é aba não se repete.
+        let compact = self.layout.compact;
+        let library: Vec<_> = LIBRARY_NAV
+            .iter()
+            .filter(|&&p| !(compact && super::bottom_nav::is_tab_root(p)))
+            .filter_map(|&p| self.nav_link(p, theme, cx))
+            .collect();
         let for_you: Vec<_> = FOR_YOU_NAV.iter().filter_map(|&p| self.nav_link(p, theme, cx)).collect();
         div()
             .id("sidebar-scroll")
@@ -113,7 +133,7 @@ impl Aurora {
         for (i, pl) in self.st.playlists.iter().enumerate() {
             let selected = self.browse.page == Page::Playlist(i);
             playlists = playlists.child(
-                nav_item(("pl", i), Icon::Playlist, pl.name.clone().into(), Some(pl.tracks.len()), selected, theme)
+                self.nav_row(("pl", i), Icon::Playlist, pl.name.clone().into(), Some(pl.tracks.len()), selected, theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Playlist(i), cx)))
                     .drag_over::<DraggedTracks>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
                     .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
@@ -140,7 +160,12 @@ impl Aurora {
             .children(self.nav_link(Page::Settings, theme, cx))
     }
 
-    fn render_search(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_search(
+        &mut self,
+        theme: &Theme,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
         let input = self.browse.search.input.clone();
         input.update(cx, |input, _| input.set_style(InputStyle::from_theme(theme)));
         let focused = input.focus_handle(cx).is_focused(window);
@@ -197,11 +222,15 @@ impl Aurora {
                 }
                 window.focus(&self.focus, cx);
             }
-            TextInputEvent::Cancel => {
-                self.clear_search(window, cx);
-                window.focus(&self.focus, cx);
-            }
+            TextInputEvent::Cancel => self.close_search(window, cx),
         }
+    }
+
+    /// Layout compacto: limpa e recolhe o campo de busca do cabeçalho.
+    pub(super) fn close_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search_open = false;
+        self.clear_search(window, cx);
+        window.focus(&self.focus, cx);
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {

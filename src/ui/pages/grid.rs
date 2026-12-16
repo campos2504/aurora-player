@@ -5,7 +5,7 @@ use std::ops::Range;
 use gpui::{AnyElement, Context, FontWeight, Window, div, prelude::*, px, uniform_list};
 
 use crate::assets::Icon;
-use crate::ui::metrics::{PAD, SIDEBAR_W};
+use crate::ui::metrics::SIDEBAR_W;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{cover, glow, icon, page_kicker, page_subtitle, page_title, plural, soft_shadow};
 use crate::ui::*;
@@ -18,20 +18,39 @@ impl Aurora {
             Page::Artists => plural(self.browse.grid.len(), "artista", "artistas"),
             _ => plural(self.browse.grid.len(), "gênero", "gêneros"),
         };
-        let width = window.viewport_size().width / px(1.0) - SIDEBAR_W - PAD * 2.0;
-        let gap = 22.0;
-        let min_card = 170.0;
+        let compact = self.layout.compact;
+        let pad = self.pad();
+        // Celular em pé: 2 colunas; deitado ou em janelas maiores, quantas couberem.
+        let short = self.short_height();
+        let (sidebar, gap, min_card) =
+            if compact { (0.0, 14.0, if short { 120.0 } else { 140.0 }) } else { (SIDEBAR_W, 22.0, 170.0) };
+        let width = if compact {
+            self.layout.content_width() - pad * 2.0
+        } else {
+            window.viewport_size().width / px(1.0) - sidebar - pad * 2.0
+        };
         let cols = (((width + gap) / (min_card + gap)).floor() as usize).max(2);
         let card = ((width - gap * (cols as f32 - 1.0)) / cols as f32).floor();
         let n_rows = self.browse.grid.len().div_ceil(cols);
 
-        let header = div()
-            .px(px(PAD))
-            .pt(px(4.0))
-            .pb(px(18.0))
-            .child(page_kicker(kicker, theme))
-            .child(page_title(title, 40.0))
-            .child(page_subtitle(count, theme));
+        let header = if short {
+            div()
+                .flex()
+                .items_baseline()
+                .gap(px(12.0))
+                .px(px(pad))
+                .pb(px(8.0))
+                .child(page_title(title, 24.0).line_height(px(32.0)))
+                .child(page_subtitle(count, theme))
+        } else {
+            div()
+                .px(px(pad))
+                .pt(px(4.0))
+                .pb(px(if compact { 12.0 } else { 18.0 }))
+                .child(page_kicker(kicker, theme))
+                .child(page_title(title, if compact { 32.0 } else { 40.0 }))
+                .child(page_subtitle(count, theme))
+        };
 
         let body: AnyElement = if self.browse.grid.is_empty() {
             self.render_empty(theme, cx)
@@ -45,7 +64,7 @@ impl Aurora {
             )
             .track_scroll(&self.browse.list_scroll)
             .flex_1()
-            .px(px(PAD))
+            .px(px(pad))
             .into_any_element()
         };
         div().flex().flex_col().size_full().child(header).child(body).into_any_element()

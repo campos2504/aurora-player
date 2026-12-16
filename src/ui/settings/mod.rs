@@ -8,7 +8,6 @@ mod stats;
 
 use gpui::{AnyElement, Context, div, prelude::*, px};
 
-use crate::ui::metrics::PAD;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{page_kicker, page_title};
 use crate::ui::*;
@@ -19,12 +18,17 @@ impl Aurora {
             .id("settings")
             .size_full()
             .overflow_y_scroll()
-            .px(px(PAD))
+            .px(px(self.pad()))
             .pb(px(24.0))
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(div().pt(px(4.0)).child(page_kicker("Aurora", theme)).child(page_title("Ajustes", 40.0)))
+            .child(
+                div()
+                    .pt(px(4.0))
+                    .child(page_kicker("Aurora", theme))
+                    .child(page_title("Ajustes", if self.layout.compact { 32.0 } else { 40.0 })),
+            )
             .child(self.render_folders_card(theme, cx))
             .child(self.render_playback_card(theme, cx))
             .child(self.render_output_card(theme, cx))

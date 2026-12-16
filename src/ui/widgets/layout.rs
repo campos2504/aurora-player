@@ -194,6 +194,46 @@ pub fn nav_item(
         })
 }
 
+/// Aba da barra inferior do layout compacto: ícone sobre um rótulo curto, alvo de toque alto.
+pub fn tab_item(
+    id: impl Into<ElementId>,
+    ic: Icon,
+    label: &'static str,
+    selected: bool,
+    theme: &Theme,
+) -> Stateful<Div> {
+    let color = if selected { theme.accent } else { theme.text_muted };
+    div()
+        .id(id)
+        .flex_1()
+        .min_w_0()
+        .min_h_0()
+        .flex()
+        .flex_col()
+        .items_center()
+        .justify_center()
+        .gap(px(4.0))
+        .cursor_pointer()
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .justify_center()
+                .w(px(56.0))
+                .h(px(30.0))
+                .rounded_full()
+                .when(selected, |el| el.bg(theme.accent_alpha(0.16)))
+                .child(icon(ic, 20.0, color)),
+        )
+        .child(
+            div()
+                .text_size(px(11.0))
+                .when(selected, |el| el.font_weight(FontWeight::SEMIBOLD))
+                .text_color(if selected { theme.text } else { theme.text_muted })
+                .child(label),
+        )
+}
+
 /// Caixa com um `TextInput`; clicar nela foca o campo.
 pub fn input_box(input: &Entity<TextInput>, window: &Window, cx: &App, theme: &Theme) -> Div {
     let focused = input.focus_handle(cx).is_focused(window);

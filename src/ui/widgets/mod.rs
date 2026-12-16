@@ -13,12 +13,40 @@ use std::path::PathBuf;
 use std::rc::Rc;
 
 use gpui::{
-    AnyElement, Bounds, BoxShadow, Div, ElementId, Hsla, ObjectFit, Pixels, SharedString, Stateful, div, img,
+    AnyElement, Bounds, BoxShadow, Div, ElementId, Hsla, ObjectFit, Pixels, Point, SharedString, Stateful, div, img,
     linear_color_stop, linear_gradient, point, prelude::*, px, svg,
 };
 
 use super::theme::Theme;
 use crate::assets::Icon;
+
+/// Pressão longa (telas de toque) sobre o elemento pai: camada sem hitbox, do tamanho do pai
+/// (que precisa ser `relative`), que observa o gesto e chama `on_press` com a posição.
+pub fn long_press_area(
+    on_press: impl Fn(Point<Pixels>, &mut gpui::Window, &mut gpui::App) + 'static,
+) -> impl IntoElement {
+    let on_press = Rc::new(on_press);
+    gpui::canvas(
+        |_, _, _| {},
+        move |bounds, _, window, _| {
+            window.on_mouse_event(move |ev: &gpui::LongPressEvent, phase, window, cx| {
+                if phase.bubble()
+                    && ev.phase == gpui::TouchPhase::Started
+                    && bounds.contains(&ev.start_position)
+                    && !window.default_prevented()
+                {
+                    window.prevent_default();
+                    cx.stop_propagation();
+                    on_press(ev.position, window, cx);
+                }
+            });
+        },
+    )
+    .absolute()
+    .top_0()
+    .left_0()
+    .size_full()
+}
 
 pub fn icon(icon: Icon, size: f32, color: Hsla) -> impl IntoElement {
     svg().path(icon.path()).size(px(size)).flex_none().text_color(color)
@@ -156,7 +184,7 @@ impl gpui::Render for Tip {
             .border_color(gpui::hsla(0.0, 0.0, 1.0, 0.12))
             .text_size(px(12.0))
             .text_color(gpui::hsla(0.0, 0.0, 1.0, 0.92))
-            .font_family(".SystemUIFont")
+            .font_family(crate::ui::theme::UI_FONT)
             .child(self.0.clone())
     }
 }

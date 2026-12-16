@@ -45,7 +45,7 @@ pub fn switch_row(
         .items_center()
         .gap(px(16.0))
         .cursor_pointer()
-        .child(label_with_hint(label, hint, theme).flex_1())
+        .child(label_with_hint(label, hint, theme).flex_1().min_w_0())
         .child(switch(on, theme))
 }
 

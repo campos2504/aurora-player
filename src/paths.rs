@@ -38,5 +38,9 @@ pub fn state_file() -> PathBuf {
 
 /// Pasta de música padrão do sistema (sugerida na primeira execução).
 pub fn default_music_dir() -> Option<PathBuf> {
+    // Hosts sem `dirs` (Android) informam a pasta pelo ambiente.
+    if let Some(dir) = std::env::var_os("AURORA_MUSIC_DIR") {
+        return Some(PathBuf::from(dir)).filter(|p| p.exists());
+    }
     dirs::audio_dir().filter(|p| p.exists())
 }

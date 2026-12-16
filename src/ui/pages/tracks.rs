@@ -6,7 +6,8 @@ use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, div, 
 
 use super::{drop_indicator, selection_mark};
 use crate::assets::Icon;
-use crate::ui::metrics::{PAD, ROW_COVER};
+use crate::ui::metrics::{COMPACT_PAD, COMPACT_ROW_H, PAD, ROW_COVER};
+use crate::ui::responsive::TOUCH;
 use crate::ui::theme::Theme;
 use crate::ui::widgets::{
     TipExt, cover, format_long, format_ms, icon, icon_button, mini_bars, page_kicker, page_subtitle, page_title,
@@ -86,7 +87,12 @@ impl Aurora {
         } else {
             self.render_track_list(theme, cx).into_any_element()
         };
-        div().flex().flex_col().size_full().child(render_hero(hero, actions, theme)).child(body).into_any_element()
+        let hero = if self.short_height() {
+            render_short_hero(hero, actions)
+        } else {
+            render_hero(hero, actions, self.layout.compact, theme)
+        };
+        div().flex().flex_col().size_full().child(hero).child(body).into_any_element()
     }
 
     /// Tocar, aleatório e fila para as linhas da página, mais as ações da playlist aberta.
@@ -159,7 +165,9 @@ impl Aurora {
 
     /// Colunas e linhas das faixas da página (também usadas na página de pastas).
     pub(in crate::ui) fn render_track_list(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        div().flex().flex_col().flex_1().min_h_0().child(self.render_columns(theme, cx)).child(
+        // No compacto não há colunas: cada linha resume tudo.
+        let columns = (!self.layout.compact).then(|| self.render_columns(theme, cx));
+        div().flex().flex_col().flex_1().min_h_0().children(columns).child(
             uniform_list(
                 "tracks",
                 self.browse.rows.len(),
@@ -169,7 +177,7 @@ impl Aurora {
             )
             .track_scroll(&self.browse.list_scroll)
             .flex_1()
-            .px(px(PAD - 12.0))
+            .px(px(self.pad() - 12.0))
             .pb(px(12.0)),
         )
     }
@@ -256,76 +264,98 @@ impl Aurora {
         let disc = self.disc_label(i);
         let rating = self.rating_of_path(&t.path);
 
-        self.list_row(("row", idx.index()), row, source, cx, |this, row, cx| {
-            let rows = this.browse.rows.clone();
-            this.play_list(rows, row.0, cx);
-        })
-        .group("track-row")
-        .when_some(disc, |el, disc| el.child(disc_label(disc, accent)))
-        .when(playing_this && !selected, |el| el.bg(theme.accent_alpha(0.10)))
-        .when(selected, |el| el.bg(theme.glass_active).child(selection_mark(&theme)))
-        .hover(move |s| s.bg(hover))
-        .when_some(reorder, |el, p| {
-            el.drag_over::<DraggedTracks>(move |s, d, _, _| {
-                if d.source == source { drop_indicator(s, d.drops_below(row), accent) } else { s }
+        let base = self
+            .list_row(("row", idx.index()), row, source, cx, |this, row, cx| {
+                let rows = this.browse.rows.clone();
+                this.play_list(rows, row.0, cx);
             })
-            .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
-                if d.source == source {
-                    this.move_in_playlist_to(p, &d.tracks, idx);
-                    cx.notify();
-                }
-            }))
-        })
-        .child(div().w(px(28.0)).flex().items_center().text_size(px(12.0)).child(self.track_number(i, &theme)))
-        .child(cover(t.cover.as_ref(), ROW_COVER, 8.0, &theme))
-        .child(self.title_cell(t, playing_this, &theme))
-        .child(self.album_cell(t, &theme))
-        .child(
-            div().w(px(STARS_W)).child(
-                self.render_stars(format!("stars-{}", idx.index()), vec![idx], 12.0, &theme, cx)
-                    .when(rating == 0, |el| el.invisible().group_hover("track-row", |s| s.visible())),
-            ),
-        )
-        .child(
-            div()
-                .w(px(56.0))
-                .flex()
-                .justify_end()
-                .text_size(px(12.0))
-                .text_color(theme.text_faint)
-                .child(if plays > 0 { plays.to_string() } else { String::new() }),
-        )
-        .child(
-            icon_button(
-                ("fav", idx.index()),
-                if fav { Icon::HeartFill } else { Icon::Heart },
-                15.0,
-                if fav { theme.accent } else { theme.text_faint },
-                &theme,
-            )
-            .size(px(32.0))
-            .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
-                this.toggle_favorite(idx);
-                cx.stop_propagation();
-                cx.notify()
-            })),
-        )
-        .child(
-            div()
-                .w(px(56.0))
-                .flex()
-                .justify_end()
-                .text_size(px(12.0))
-                .text_color(theme.text_muted)
-                .child(format_ms(t.duration_ms)),
-        )
-        .child(icon_button(("more", idx.index()), Icon::More, 15.0, theme.text_muted, &theme).size(px(32.0)).on_click(
-            cx.listener(move |this, ev: &ClickEvent, _, cx| {
+            .when(playing_this && !selected, |el| el.bg(theme.accent_alpha(0.10)))
+            .when(selected, |el| el.bg(theme.glass_active).child(selection_mark(&theme)))
+            .hover(move |s| s.bg(hover));
+        let more = icon_button(("more", idx.index()), Icon::More, 15.0, theme.text_muted, &theme)
+            .when(self.layout.compact, |el| el.w(px(36.0)).h(px(TOUCH)).rounded(px(12.0)))
+            .when(!self.layout.compact, |el| el.size(px(32.0)))
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.open_row_menu(row, ev.position(), cx);
                 cx.stop_propagation();
-            }),
-        ))
-        .into_any_element()
+            }));
+        if self.layout.compact {
+            // Uma coluna: capa, título, "artista · álbum", duração e o menu.
+            return base
+                .h(px(COMPACT_ROW_H))
+                .gap(px(12.0))
+                .pr(px(0.0))
+                .child(cover(t.cover.as_ref(), 48.0, 8.0, &theme))
+                .child(self.title_cell(t, playing_this, true, &theme))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(format_ms(t.duration_ms)))
+                        .child(more),
+                )
+                .into_any_element();
+        }
+
+        base.group("track-row")
+            .when_some(disc, |el, disc| el.child(disc_label(disc, accent)))
+            .when_some(reorder, |el, p| {
+                el.drag_over::<DraggedTracks>(move |s, d, _, _| {
+                    if d.source == source { drop_indicator(s, d.drops_below(row), accent) } else { s }
+                })
+                .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
+                    if d.source == source {
+                        this.move_in_playlist_to(p, &d.tracks, idx);
+                        cx.notify();
+                    }
+                }))
+            })
+            .child(div().w(px(28.0)).flex().items_center().text_size(px(12.0)).child(self.track_number(i, &theme)))
+            .child(cover(t.cover.as_ref(), ROW_COVER, 8.0, &theme))
+            .child(self.title_cell(t, playing_this, false, &theme))
+            .child(self.album_cell(t, &theme))
+            .child(
+                div().w(px(STARS_W)).child(
+                    self.render_stars(format!("stars-{}", idx.index()), vec![idx], 12.0, &theme, cx)
+                        .when(rating == 0, |el| el.invisible().group_hover("track-row", |s| s.visible())),
+                ),
+            )
+            .child(
+                div()
+                    .w(px(56.0))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(12.0))
+                    .text_color(theme.text_faint)
+                    .child(if plays > 0 { plays.to_string() } else { String::new() }),
+            )
+            .child(
+                icon_button(
+                    ("fav", idx.index()),
+                    if fav { Icon::HeartFill } else { Icon::Heart },
+                    15.0,
+                    if fav { theme.accent } else { theme.text_faint },
+                    &theme,
+                )
+                .size(px(32.0))
+                .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
+                    this.toggle_favorite(idx);
+                    cx.stop_propagation();
+                    cx.notify()
+                })),
+            )
+            .child(
+                div()
+                    .w(px(56.0))
+                    .flex()
+                    .justify_end()
+                    .text_size(px(12.0))
+                    .text_color(theme.text_muted)
+                    .child(format_ms(t.duration_ms)),
+            )
+            .child(more)
+            .into_any_element()
     }
 
     /// Álbuns com vários discos: número do disco quando a linha abre um disco novo.
@@ -355,7 +385,13 @@ impl Aurora {
         div().text_color(theme.text_faint).child(label).into_any_element()
     }
 
-    fn title_cell(&self, t: &Track, playing_this: bool, theme: &Theme) -> Div {
+    /// Título e artista; `with_album` junta o álbum ao artista (linhas do layout compacto).
+    fn title_cell(&self, t: &Track, playing_this: bool, with_album: bool, theme: &Theme) -> Div {
+        let subtitle = if with_album {
+            format!("{} · {}", t.display_artist(), t.display_album())
+        } else {
+            t.display_artist().to_string()
+        };
         div()
             .flex_basis(px(0.0))
             .flex_grow(3.0)
@@ -369,9 +405,7 @@ impl Aurora {
                     .text_color(if playing_this { theme.accent } else { theme.text })
                     .child(t.title.clone()),
             )
-            .child(
-                div().truncate().text_size(px(12.0)).text_color(theme.text_muted).child(t.display_artist().to_string()),
-            )
+            .child(div().truncate().text_size(px(12.0)).text_color(theme.text_muted).child(subtitle))
     }
 
     /// Álbum e, quando ordenado por data de entrada (ou em "Adicionadas"), a data.
@@ -393,16 +427,17 @@ impl Aurora {
 
 /// Cabeçalho das páginas de lista: capa (redonda para artistas), sobretítulo, título,
 /// resumo e ações.
-fn render_hero(hero: Hero, actions: Div, theme: &Theme) -> Div {
+fn render_hero(hero: Hero, actions: Div, compact: bool, theme: &Theme) -> Div {
+    let (pad, cover_size, title_size) = if compact { (COMPACT_PAD, 88.0, 26.0) } else { (PAD, 148.0, 34.0) };
     div()
         .flex()
         .items_end()
-        .gap(px(24.0))
-        .px(px(PAD))
+        .gap(px(if compact { 16.0 } else { 24.0 }))
+        .px(px(pad))
         .pt(px(4.0))
-        .pb(px(18.0))
+        .pb(px(if compact { 12.0 } else { 18.0 }))
         .when_some(hero.cover.clone(), |el, c| {
-            let size = 148.0;
+            let size = cover_size;
             el.child(div().rounded(px(if hero.round { size } else { 16.0 })).shadow(soft_shadow()).child(cover(
                 c.as_ref(),
                 size,
@@ -416,10 +451,26 @@ fn render_hero(hero: Hero, actions: Div, theme: &Theme) -> Div {
                 .flex_col()
                 .min_w_0()
                 .child(page_kicker(&hero.kicker, theme))
-                .child(page_title(hero.title.clone(), if hero.cover.is_some() { 34.0 } else { 40.0 }).truncate())
+                .child(
+                    page_title(hero.title.clone(), if hero.cover.is_some() { title_size } else { title_size + 6.0 })
+                        .when(compact, |el| el.line_height(px(36.0)))
+                        .truncate(),
+                )
                 .child(page_subtitle(hero.subtitle.clone(), theme))
-                .child(actions),
+                .child(actions.when(compact, |el| el.mt(px(12.0)).flex_wrap())),
         )
+}
+
+/// Cabeçalho de uma linha para telas baixas (celular deitado): título e ações lado a lado.
+fn render_short_hero(hero: Hero, actions: Div) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(16.0))
+        .px(px(COMPACT_PAD))
+        .pb(px(8.0))
+        .child(page_title(hero.title, 24.0).line_height(px(32.0)).flex_1().min_w_0().truncate())
+        .child(actions.mt(px(0.0)).flex_none())
 }
 
 /// Rótulo "DISCO n" no alto da primeira linha de cada disco.

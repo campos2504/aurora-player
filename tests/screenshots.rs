@@ -270,6 +270,16 @@ fn main() {
 
     extra_shots(&mut cx, window.into(), &dir);
 
+    // Layout compacto: janela estreita no desktop e, simulando um celular (toque e áreas
+    // seguras de barra de status e de gestos), em pé e deitado.
+    compact_shots(&mut cx, &dir, "60-narrow", size(px(420.0), px(860.0)));
+    aurora_player::ui::responsive::set_host(aurora_player::ui::responsive::Host {
+        touch: true,
+        safe_area: || aurora_player::ui::responsive::Insets { top: 32.0, bottom: 20.0, left: 0.0, right: 0.0 },
+    });
+    compact_shots(&mut cx, &dir, "70-phone", size(px(412.0), px(892.0)));
+    compact_shots(&mut cx, &dir, "80-phone-landscape", size(px(892.0), px(412.0)));
+
     // Ponta a ponta (altera os arquivos de música!): `AURORA_E2E_TAGS=1`.
     if std::env::var_os("AURORA_E2E_TAGS").is_some() {
         e2e_tags_and_watch(&mut cx, window.into(), &dir);
@@ -310,6 +320,42 @@ fn shot(
     })
     .unwrap();
     capture(cx, window, dir, name);
+}
+
+/// Telas principais numa janela nova do tamanho dado (`<prefix>-<tela>.png`).
+fn compact_shots(
+    cx: &mut HeadlessAppContext,
+    dir: &std::path::Path,
+    prefix: &str,
+    window_size: gpui::Size<gpui::Pixels>,
+) {
+    let window = cx.open_window(window_size, |window, cx| cx.new(|cx| Aurora::new(window, cx))).unwrap().into();
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(400));
+    let screens: &[(&str, Page, Option<Popover>, bool)] = &[
+        ("songs", Page::Songs, None, false),
+        ("albums", Page::Albums, None, false),
+        ("album", Page::Album(0), None, false),
+        ("now-playing", Page::NowPlaying, None, false),
+        ("lyrics", Page::NowPlaying, None, true),
+        ("queue", Page::Queue, None, false),
+        ("library", Page::Songs, Some(Popover::Library), false),
+        ("settings", Page::Settings, None, false),
+    ];
+    for &(name, page, popover, lyrics) in screens {
+        shot(cx, window, dir, &format!("{prefix}-{name}"), |app, _, cx| {
+            if app.playback_mut().now.is_none() {
+                let items: Vec<TrackIx> = app.library().ixs().collect();
+                app.playback_mut().queue.set(items, 0);
+                app.start_track(ix(0), std::time::Duration::from_secs(9), true, cx);
+            }
+            app.browse_mut().page = page;
+            app.overlays_mut().popover = popover;
+            app.set_lyrics_view(lyrics);
+            let bars: Vec<f32> = (0..64).map(|i| 0.2 + 0.6 * (i as f32 * 0.7).sin().abs()).collect();
+            app.freeze_visuals(&bars, Some(2));
+        });
+    }
 }
 
 /// Mais telas para comparar antes/depois de mudanças internas (popovers, páginas, diálogos, ajustes).

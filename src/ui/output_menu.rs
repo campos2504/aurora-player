@@ -261,7 +261,7 @@ impl Aurora {
     // ───────────────────────────── popover ─────────────────────────────
 
     pub(super) fn render_output_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        popover_list("output-panel", 40.0, 320.0, "Saída de áudio", theme)
+        popover_list("output-panel", 320.0, "Saída de áudio", theme)
             .children(self.output_rows("out-pop", true, theme, cx))
             .child(separator(theme))
             .child(div().px(px(10.0)).py(px(6.0)).child(self.bit_perfect_row("out-pop-bp", theme, cx)))
