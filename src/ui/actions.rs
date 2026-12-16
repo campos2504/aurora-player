@@ -46,7 +46,7 @@ impl Aurora {
         root.on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
             window.focus(&this.search.input.focus_handle(cx), cx);
             this.search.input.update(cx, |input, cx| input.select_all(window, cx));
-            if !this.page.is_track_list() && !matches!(this.page, Page::Albums | Page::Artists | Page::Genres) {
+            if !this.page.is_searchable() {
                 this.navigate(Page::Songs, cx);
             }
             cx.notify()

@@ -20,13 +20,13 @@ use crate::ui::*;
 
 impl Aurora {
     pub fn render_page(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.page {
-            Page::Albums | Page::Artists | Page::Genres => self.render_grid(theme, window, cx),
-            Page::Queue => self.render_queue(theme, cx),
-            Page::NowPlaying => self.render_now_playing(theme, window, cx),
-            Page::Settings => self.render_settings(theme, cx),
-            Page::Folders | Page::Folder(_) => self.render_folder_page(theme, cx),
-            _ => self.render_track_page(theme, cx),
+        match self.page.kind() {
+            PageKind::Tracks => self.render_track_page(theme, cx),
+            PageKind::Grid => self.render_grid(theme, window, cx),
+            PageKind::Folders => self.render_folder_page(theme, cx),
+            PageKind::Queue => self.render_queue(theme, cx),
+            PageKind::NowPlaying => self.render_now_playing(theme, window, cx),
+            PageKind::Settings => self.render_settings(theme, cx),
         }
     }
 

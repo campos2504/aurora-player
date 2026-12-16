@@ -12,6 +12,7 @@ mod now_playing;
 mod online;
 mod output_menu;
 mod overlays;
+mod page;
 mod pages;
 mod player_bar;
 mod rating;
@@ -48,6 +49,7 @@ use crate::queue::Queue;
 use crate::state::{self, PersistedState, Playlist};
 pub use dnd::{DragPreview, DragSource, DraggedTracks};
 use input::{InputStyle, TextInput, key};
+pub use page::{Page, PageKind};
 pub use selection::Selection;
 use theme::{Theme, accent_from_rgb, lerp_hsla};
 use widgets::BoundsSlot;
@@ -128,48 +130,6 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new("f9", Next, ctx),
         KeyBinding::new("f7", Previous, ctx),
     ]);
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum Page {
-    Songs,
-    Albums,
-    Artists,
-    Genres,
-    Favorites,
-    Recent,
-    MostPlayed,
-    Queue,
-    NowPlaying,
-    Settings,
-    Album(usize),
-    Artist(usize),
-    Genre(usize),
-    Playlist(usize),
-    Smart(usize),
-    RecentlyAdded,
-    Folders,
-    Folder(usize),
-}
-
-impl Page {
-    pub fn is_track_list(self) -> bool {
-        matches!(
-            self,
-            Page::Songs
-                | Page::Favorites
-                | Page::Recent
-                | Page::MostPlayed
-                | Page::Album(_)
-                | Page::Artist(_)
-                | Page::Genre(_)
-                | Page::Playlist(_)
-                | Page::Smart(_)
-                | Page::RecentlyAdded
-                | Page::Folders
-                | Page::Folder(_)
-        )
-    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -568,7 +528,6 @@ impl Aurora {
         }
     }
 
-    /// Recalcula as linhas visíveis (faixas ou itens da grade) para a página atual.
     pub fn refresh_rows(&mut self) {
         let key = (
             self.page,
@@ -585,69 +544,12 @@ impl Aurora {
         }
         let query = fold(self.search.text.trim());
         let terms: Vec<&str> = query.split_whitespace().collect();
-        let matches = |t: &Track| terms.iter().all(|term| t.search_key.contains(term));
         let lib = &self.library;
-
-        let base: Vec<usize> = match self.page {
-            Page::Songs => (0..lib.tracks.len()).collect(),
-            Page::Favorites => {
-                (0..lib.tracks.len()).filter(|&i| self.st.favorites.contains(&lib.tracks[i].path)).collect()
-            }
-            Page::Recent => self.st.recent.iter().filter_map(|p| lib.by_path.get(p).copied()).collect(),
-            Page::MostPlayed => {
-                let mut v: Vec<(usize, u32)> =
-                    self.st.play_counts.iter().filter_map(|(p, c)| lib.by_path.get(p).map(|&i| (i, *c))).collect();
-                v.sort_by(|a, b| b.1.cmp(&a.1));
-                v.into_iter().take(100).map(|(i, _)| i).collect()
-            }
-            Page::Album(a) => lib.albums.get(a).map(|a| a.tracks.clone()).unwrap_or_default(),
-            Page::Artist(a) => lib.artists.get(a).map(|a| a.tracks.clone()).unwrap_or_default(),
-            Page::Genre(g) => lib.genres.get(g).map(|g| g.tracks.clone()).unwrap_or_default(),
-            Page::Playlist(p) => self
-                .st
-                .playlists
-                .get(p)
-                .map(|pl| pl.tracks.iter().filter_map(|path| lib.by_path.get(path).copied()).collect())
-                .unwrap_or_default(),
-            Page::Smart(i) => self.smart_rows(i),
-            Page::RecentlyAdded => {
-                let mut v: Vec<usize> = (0..lib.tracks.len()).collect();
-                v.sort_by_key(|&i| std::cmp::Reverse(lib.tracks[i].added));
-                v.truncate(500);
-                v
-            }
-            Page::Folders => lib.folders.first().map(|f| f.tracks.clone()).unwrap_or_default(),
-            Page::Folder(f) => lib.folders.get(f).map(|f| f.tracks.clone()).unwrap_or_default(),
-            _ => Vec::new(),
-        };
-        let mut rows: Vec<usize> =
-            if terms.is_empty() { base } else { base.into_iter().filter(|&i| matches(&lib.tracks[i])).collect() };
-
-        let (key_sort, asc) = self.sort;
-        if key_sort != SortKey::Natural {
-            if key_sort == SortKey::Plays {
-                // Uma busca no mapa por faixa, não duas por comparação.
-                let plays = |i: usize| self.st.play_counts.get(&lib.tracks[i].path).copied().unwrap_or(0);
-                rows.sort_by_cached_key(|&i| plays(i));
-                if !asc {
-                    rows.reverse();
-                }
-            } else {
-                rows.sort_by(|&a, &b| {
-                    let (ta, tb) = (&lib.tracks[a], &lib.tracks[b]);
-                    let ord = match key_sort {
-                        SortKey::Title => ta.sort_title.cmp(&tb.sort_title),
-                        SortKey::Artist => ta.sort_artist.cmp(&tb.sort_artist),
-                        SortKey::Album => ta.sort_album.cmp(&tb.sort_album).then(ta.track_no.cmp(&tb.track_no)),
-                        SortKey::Duration => ta.duration_ms.cmp(&tb.duration_ms),
-                        SortKey::Added => ta.added.cmp(&tb.added),
-                        SortKey::Rating => self.rating_of_path(&ta.path).cmp(&self.rating_of_path(&tb.path)),
-                        SortKey::Plays | SortKey::Natural => std::cmp::Ordering::Equal,
-                    };
-                    if asc { ord } else { ord.reverse() }
-                });
-            }
+        let mut rows: Vec<usize> = self.page_rows(self.page);
+        if !terms.is_empty() {
+            rows.retain(|&i| terms.iter().all(|term| lib.tracks[i].search_key.contains(term)));
         }
+        self.sort_rows(&mut rows);
         // Mesma página, busca e ordem: a seleção acompanha as faixas; senão, é descartada.
         let view = (self.page, self.search.text.clone(), self.sort.0, self.sort.1);
         if self.rows_view.as_ref() != Some(&view) {
@@ -659,24 +561,38 @@ impl Aurora {
             self.selection.remap(&self.rows, &rows);
         }
         self.rows = rows;
-
-        self.grid = match self.page {
-            Page::Albums => (0..lib.albums.len())
-                .filter(|&i| {
-                    let a = &lib.albums[i];
-                    let hay = fold(&format!("{} {}", a.title, a.artist));
-                    terms.iter().all(|t| hay.contains(t))
-                })
-                .collect(),
-            Page::Artists => (0..lib.artists.len())
-                .filter(|&i| terms.iter().all(|t| fold(&lib.artists[i].name).contains(t)))
-                .collect(),
-            Page::Genres => {
-                (0..lib.genres.len()).filter(|&i| terms.iter().all(|t| fold(&lib.genres[i].name).contains(t))).collect()
-            }
-            _ => Vec::new(),
-        };
+        self.grid = self.grid_items(self.page, &terms);
         self.rows_key = Some(key);
+    }
+
+    /// Ordena as linhas pela coluna escolhida (a ordem natural fica como está).
+    fn sort_rows(&self, rows: &mut [usize]) {
+        let lib = &self.library;
+        let (key_sort, asc) = self.sort;
+        match key_sort {
+            SortKey::Natural => {}
+            SortKey::Plays => {
+                // Uma busca no mapa por faixa, não duas por comparação.
+                let plays = |i: usize| self.st.play_counts.get(&lib.tracks[i].path).copied().unwrap_or(0);
+                rows.sort_by_cached_key(|&i| plays(i));
+                if !asc {
+                    rows.reverse();
+                }
+            }
+            _ => rows.sort_by(|&a, &b| {
+                let (ta, tb) = (&lib.tracks[a], &lib.tracks[b]);
+                let ord = match key_sort {
+                    SortKey::Title => ta.sort_title.cmp(&tb.sort_title),
+                    SortKey::Artist => ta.sort_artist.cmp(&tb.sort_artist),
+                    SortKey::Album => ta.sort_album.cmp(&tb.sort_album).then(ta.track_no.cmp(&tb.track_no)),
+                    SortKey::Duration => ta.duration_ms.cmp(&tb.duration_ms),
+                    SortKey::Added => ta.added.cmp(&tb.added),
+                    SortKey::Rating => self.rating_of_path(&ta.path).cmp(&self.rating_of_path(&tb.path)),
+                    SortKey::Plays | SortKey::Natural => std::cmp::Ordering::Equal,
+                };
+                if asc { ord } else { ord.reverse() }
+            }),
+        }
     }
 
     pub fn invalidate_rows(&mut self) {
@@ -1309,13 +1225,8 @@ impl Aurora {
             let pl = self.st.playlists.remove(playlist);
             self.notify_toast(format!("Playlist “{}” excluída", pl.name));
             // Ajusta páginas que apontam para playlists com índice deslocado.
-            let fix = |p: Page| match p {
-                Page::Playlist(i) if i == playlist => Page::Songs,
-                Page::Playlist(i) if i > playlist => Page::Playlist(i - 1),
-                p => p,
-            };
-            self.page = fix(self.page);
-            self.history = self.history.iter().map(|&p| fix(p)).collect();
+            self.page = self.page.after_playlist_removed(playlist);
+            self.history = self.history.iter().map(|p| p.after_playlist_removed(playlist)).collect();
             self.invalidate_rows();
             self.mark_dirty();
             cx.notify();
@@ -1494,32 +1405,8 @@ impl Aurora {
             other => other,
         };
         // Páginas de álbum/artista/gênero: reencontra o mesmo item pelo nome na biblioteca nova.
-        let old_lib = &self.library;
-        let remap_page = |p: Page| match p {
-            Page::Album(i) => old_lib
-                .albums
-                .get(i)
-                .and_then(|a| lib.albums.iter().position(|b| b.title == a.title && b.artist == a.artist))
-                .map_or(Page::Albums, Page::Album),
-            Page::Artist(i) => old_lib
-                .artists
-                .get(i)
-                .and_then(|a| lib.artists.iter().position(|b| b.name == a.name))
-                .map_or(Page::Artists, Page::Artist),
-            Page::Genre(i) => old_lib
-                .genres
-                .get(i)
-                .and_then(|g| lib.genres.iter().position(|b| b.name == g.name))
-                .map_or(Page::Genres, Page::Genre),
-            Page::Folder(i) => old_lib
-                .folders
-                .get(i)
-                .and_then(|f| lib.folders.iter().position(|b| b.path == f.path))
-                .map_or(Page::Folders, Page::Folder),
-            p => p,
-        };
-        self.page = remap_page(self.page);
-        self.history = self.history.iter().map(|&p| remap_page(p)).collect();
+        self.page = self.page.remap(&self.library, &lib);
+        self.history = self.history.iter().map(|p| p.remap(&self.library, &lib)).collect();
         let n = lib.tracks.len();
         self.library = lib;
         self.online_library_replaced(cx);

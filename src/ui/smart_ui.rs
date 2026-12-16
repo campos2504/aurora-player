@@ -185,13 +185,8 @@ impl Aurora {
         }
         let pl = self.st.smart_playlists.remove(i);
         self.notify_toast(format!("Playlist inteligente “{}” excluída", pl.name));
-        let fix = |p: Page| match p {
-            Page::Smart(j) if j == i => Page::Songs,
-            Page::Smart(j) if j > i => Page::Smart(j - 1),
-            p => p,
-        };
-        self.page = fix(self.page);
-        self.history = self.history.iter().map(|&p| fix(p)).collect();
+        self.page = self.page.after_smart_removed(i);
+        self.history = self.history.iter().map(|p| p.after_smart_removed(i)).collect();
         self.invalidate_rows();
         self.mark_dirty();
         cx.notify();

@@ -19,17 +19,7 @@ impl Aurora {
         } else if searching {
             ("Nada encontrado", "Tente outro termo de busca.")
         } else {
-            match self.page {
-                Page::Favorites => ("Nenhuma favorita ainda", "Toque no coração de uma faixa para guardá-la aqui."),
-                Page::Recent | Page::MostPlayed => {
-                    ("Nada tocado ainda", "Suas músicas aparecem aqui conforme você ouve.")
-                }
-                Page::Playlist(_) => {
-                    ("Playlist vazia", "Clique com o botão direito numa faixa → Adicionar à playlist.")
-                }
-                Page::Smart(_) => ("Nenhuma faixa corresponde", "Ajuste as regras em “Editar regras”."),
-                _ => ("Nada por aqui", ""),
-            }
+            self.page.empty_message()
         };
         empty_state(10.0)
             .child(

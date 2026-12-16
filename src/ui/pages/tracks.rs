@@ -25,82 +25,57 @@ struct Hero {
 }
 
 impl Aurora {
+    /// Cabeçalho da página: textos fixos da página e, nas páginas de um item (álbum, artista,
+    /// gênero, playlist), nome, capa e resumo dele.
     fn hero(&self) -> Hero {
         let lib = &self.library;
         let n = self.rows.len();
         let dur: u64 = self.rows.iter().map(|&i| lib.tracks[i].duration_ms).sum();
         let stats = format!("{} · {}", plural(n, "faixa", "faixas"), format_long(dur));
-        let simple = |kicker: &str, title: &str| Hero {
-            kicker: kicker.to_string().into(),
-            title: title.to_string().into(),
+        let first_cover = || self.rows.first().and_then(|&i| lib.tracks[i].cover.clone());
+        let mut hero = Hero {
+            kicker: self.page.kicker().into(),
+            title: self.page.title().into(),
             subtitle: stats.clone().into(),
             cover: None,
             round: false,
         };
+        let mut item = |title: &str, subtitle: String, cover: Option<PathBuf>| {
+            hero.title = title.to_string().into();
+            hero.subtitle = subtitle.into();
+            hero.cover = Some(cover);
+        };
         match self.page {
-            Page::Songs => simple("Biblioteca", "Músicas"),
-            Page::Favorites => simple("Coleção", "Favoritas"),
-            Page::Recent => simple("Histórico", "Tocadas recentemente"),
-            Page::MostPlayed => simple("Estatísticas", "Mais tocadas"),
-            Page::RecentlyAdded => simple("Biblioteca", "Adicionadas recentemente"),
-            Page::Smart(i) => match self.st.smart_playlists.get(i) {
-                Some(pl) => Hero {
-                    kicker: "Playlist inteligente".into(),
-                    title: pl.name.clone().into(),
-                    subtitle: format!("{} · {}", pl.summary(), stats).into(),
-                    cover: Some(self.rows.first().and_then(|&i| lib.tracks[i].cover.clone())),
-                    round: false,
-                },
-                None => simple("Playlist inteligente", "—"),
-            },
-            Page::Album(a) => match lib.albums.get(a) {
-                Some(album) => Hero {
-                    kicker: "Álbum".into(),
-                    title: album.title.clone().into(),
-                    subtitle: format!(
-                        "{}{} · {}",
-                        album.artist,
-                        album.year.map(|y| format!(" · {y}")).unwrap_or_default(),
-                        stats
-                    )
-                    .into(),
-                    cover: Some(album.cover.clone()),
-                    round: false,
-                },
-                None => simple("Álbum", "—"),
-            },
-            Page::Artist(a) => match lib.artists.get(a) {
-                Some(g) => Hero {
-                    kicker: "Artista".into(),
-                    title: g.name.clone().into(),
-                    subtitle: format!("{} · {}", plural(g.albums, "álbum", "álbuns"), stats).into(),
-                    cover: Some(g.cover.clone()),
-                    round: true,
-                },
-                None => simple("Artista", "—"),
-            },
-            Page::Genre(g) => match lib.genres.get(g) {
-                Some(g) => Hero {
-                    kicker: "Gênero".into(),
-                    title: g.name.clone().into(),
-                    subtitle: stats.into(),
-                    cover: Some(g.cover.clone()),
-                    round: false,
-                },
-                None => simple("Gênero", "—"),
-            },
-            Page::Playlist(p) => match self.st.playlists.get(p) {
-                Some(pl) => Hero {
-                    kicker: "Playlist".into(),
-                    title: pl.name.clone().into(),
-                    subtitle: stats.into(),
-                    cover: Some(self.rows.first().and_then(|&i| lib.tracks[i].cover.clone())),
-                    round: false,
-                },
-                None => simple("Playlist", "—"),
-            },
-            _ => simple("", ""),
+            Page::Smart(i) => {
+                if let Some(pl) = self.st.smart_playlists.get(i) {
+                    item(&pl.name, format!("{} · {}", pl.summary(), stats), first_cover());
+                }
+            }
+            Page::Album(a) => {
+                if let Some(album) = lib.albums.get(a) {
+                    let year = album.year.map(|y| format!(" · {y}")).unwrap_or_default();
+                    item(&album.title, format!("{}{} · {}", album.artist, year, stats), album.cover.clone());
+                }
+            }
+            Page::Artist(a) => {
+                if let Some(g) = lib.artists.get(a) {
+                    item(&g.name, format!("{} · {}", plural(g.albums, "álbum", "álbuns"), stats), g.cover.clone());
+                    hero.round = true;
+                }
+            }
+            Page::Genre(g) => {
+                if let Some(g) = lib.genres.get(g) {
+                    item(&g.name, stats, g.cover.clone());
+                }
+            }
+            Page::Playlist(p) => {
+                if let Some(pl) = self.st.playlists.get(p) {
+                    item(&pl.name, stats, first_cover());
+                }
+            }
+            _ => {}
         }
+        hero
     }
 
     pub(super) fn render_track_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {

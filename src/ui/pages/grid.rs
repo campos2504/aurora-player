@@ -12,10 +12,11 @@ use crate::ui::*;
 
 impl Aurora {
     pub(super) fn render_grid(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (title, kicker, count) = match self.page {
-            Page::Albums => ("Álbuns", "Biblioteca", plural(self.grid.len(), "álbum", "álbuns")),
-            Page::Artists => ("Artistas", "Biblioteca", plural(self.grid.len(), "artista", "artistas")),
-            _ => ("Gêneros", "Biblioteca", plural(self.grid.len(), "gênero", "gêneros")),
+        let (title, kicker) = (self.page.title(), self.page.kicker());
+        let count = match self.page {
+            Page::Albums => plural(self.grid.len(), "álbum", "álbuns"),
+            Page::Artists => plural(self.grid.len(), "artista", "artistas"),
+            _ => plural(self.grid.len(), "gênero", "gêneros"),
         };
         let width = window.viewport_size().width / px(1.0) - SIDEBAR_W - PAD * 2.0;
         let gap = 22.0;

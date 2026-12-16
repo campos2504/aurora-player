@@ -7,6 +7,7 @@ use gpui::{
 
 use super::input::{InputStyle, TextInputEvent};
 use super::metrics::SIDEBAR_W;
+use super::page::{FOR_YOU_NAV, LIBRARY_NAV};
 use super::theme::Theme;
 use super::widgets::{drag_region, glow, icon, icon_button, nav_item, section_header, section_title};
 use super::*;
@@ -49,52 +50,20 @@ impl Aurora {
             .child(self.render_sidebar_footer(theme, cx))
     }
 
-    /// Item da navegação que leva a `target`; fica marcado também nas páginas filhas
-    /// (um álbum marca "Álbuns").
-    fn nav_link(
-        &self,
-        (id, ic, label): (&'static str, Icon, &'static str),
-        count: Option<usize>,
-        target: Page,
-        theme: &Theme,
-        cx: &mut Context<Self>,
-    ) -> Stateful<Div> {
-        let page = self.page;
-        let selected = page == target
-            || matches!(
-                (page, target),
-                (Page::Album(_), Page::Albums)
-                    | (Page::Artist(_), Page::Artists)
-                    | (Page::Genre(_), Page::Genres)
-                    | (Page::Folder(_), Page::Folders)
-            );
-        nav_item(id, ic, SharedString::from(label), count, selected, theme)
-            .on_click(cx.listener(move |this, _, _, cx| this.navigate(target, cx)))
+    fn nav_link(&self, target: Page, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
+        let (id, ic, label) = target.nav_entry()?;
+        let selected = self.page.nav_parent() == target;
+        Some(
+            nav_item(id, ic, SharedString::from(label), self.nav_count(target), selected, theme)
+                .on_click(cx.listener(move |this, _, _, cx| this.navigate(target, cx))),
+        )
     }
 
     /// Parte rolável: biblioteca, "para você", playlists inteligentes e playlists.
     fn render_sidebar_nav(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let lib = &self.library;
-        let (n_tracks, n_albums, n_artists, n_genres) =
-            (lib.tracks.len(), lib.albums.len(), lib.artists.len(), lib.genres.len());
-        let (n_queue, n_favorites) = (self.queue.items.len(), self.st.favorites.len());
         let smart = self.render_smart_section(theme, cx).into_any_element();
-        let mut nav = |entry, count, target| self.nav_link(entry, count, target, theme, cx);
-        let library = [
-            nav(("nav-songs", Icon::Music, "Músicas"), Some(n_tracks), Page::Songs),
-            nav(("nav-albums", Icon::Disc, "Álbuns"), Some(n_albums), Page::Albums),
-            nav(("nav-artists", Icon::User, "Artistas"), Some(n_artists), Page::Artists),
-            nav(("nav-genres", Icon::Tag, "Gêneros"), Some(n_genres), Page::Genres),
-            nav(("nav-folders", Icon::Folder, "Pastas"), None, Page::Folders),
-        ];
-        let for_you = [
-            nav(("nav-now", Icon::Sparkles, "Tocando agora"), None, Page::NowPlaying),
-            nav(("nav-queue", Icon::Queue, "Fila"), Some(n_queue), Page::Queue),
-            nav(("nav-fav", Icon::Heart, "Favoritas"), Some(n_favorites), Page::Favorites),
-            nav(("nav-recent", Icon::History, "Recentes"), None, Page::Recent),
-            nav(("nav-added", Icon::Calendar, "Adicionadas"), None, Page::RecentlyAdded),
-            nav(("nav-top", Icon::Trending, "Mais tocadas"), None, Page::MostPlayed),
-        ];
+        let library: Vec<_> = LIBRARY_NAV.iter().filter_map(|&p| self.nav_link(p, theme, cx)).collect();
+        let for_you: Vec<_> = FOR_YOU_NAV.iter().filter_map(|&p| self.nav_link(p, theme, cx)).collect();
         div()
             .id("sidebar-scroll")
             .flex_1()
@@ -168,7 +137,7 @@ impl Aurora {
             .flex_col()
             .gap(px(6.0))
             .when_some(scan, |el, (found, done)| el.child(scan_progress(found, done, theme)))
-            .child(self.nav_link(("nav-settings", Icon::Sliders, "Ajustes e pastas"), None, Page::Settings, theme, cx))
+            .children(self.nav_link(Page::Settings, theme, cx))
     }
 
     fn render_search(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
@@ -243,7 +212,7 @@ impl Aurora {
 
     fn on_search_changed(&mut self, cx: &mut Context<Self>) {
         // Buscar a partir de páginas sem lista leva à lista de músicas.
-        if !self.page.is_track_list() && !matches!(self.page, Page::Albums | Page::Artists | Page::Genres) {
+        if !self.page.is_searchable() {
             self.navigate(Page::Songs, cx);
         }
         self.list_scroll = gpui::UniformListScrollHandle::new();
