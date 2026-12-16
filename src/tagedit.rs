@@ -487,7 +487,7 @@ impl CoverQueryLite<'_> {
         };
         let body = mb_get("https://musicbrainz.org/ws/2/release-group/", &[("query", &query), ("limit", "10")])?;
         let resp: online::MbResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-        let q = online::CoverQuery { album: self.album.to_string(), artist: self.artist.to_string() };
+        let q = online::CoverQuery { album: self.album.to_string(), artist: self.artist.to_string(), track_count: None };
         let ids = online::best_musicbrainz(&resp.release_groups, &q);
         Ok(ids
             .into_iter()
