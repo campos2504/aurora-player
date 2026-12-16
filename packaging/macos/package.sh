@@ -17,6 +17,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
 lipo -create "$@" -output "$app/Contents/MacOS/aurora-player"
 sed "s/__VERSION__/$version/g" packaging/macos/Info.plist > "$app/Contents/Info.plist"
 cp packaging/macos/Aurora.icns "$app/Contents/Resources/Aurora.icns"
+# Ícone Liquid Glass (macOS 26+); o .icns fica como fallback para versões antigas.
+cp packaging/macos/Assets.car "$app/Contents/Resources/Assets.car"
 plutil -lint "$app/Contents/Info.plist" >/dev/null
 codesign --force --deep --sign - "$app"
 codesign --verify --strict "$app"

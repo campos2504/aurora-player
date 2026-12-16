@@ -64,4 +64,16 @@ else
   echo "aviso: iconutil indisponível; packaging/macos/Aurora.icns não foi atualizado" >&2
 fi
 
+# Ícone Liquid Glass do macOS 26+ (fonte: packaging/macos/AppIcon.icon, editável no Icon Composer).
+# O Assets.car compilado fica versionado porque o runner do CI pode não ter o Xcode 26+.
+if xcrun --find actool >/dev/null 2>&1; then
+  car=$(mktemp -d)
+  xcrun actool packaging/macos/AppIcon.icon --compile "$car" --platform macosx \
+    --minimum-deployment-target 11.0 --app-icon AppIcon --output-partial-info-plist "$car/p.plist" >/dev/null
+  cp "$car/Assets.car" packaging/macos/Assets.car
+  rm -rf "$car"
+else
+  echo "aviso: actool indisponível; packaging/macos/Assets.car não foi atualizado" >&2
+fi
+
 echo "ícones gerados."
