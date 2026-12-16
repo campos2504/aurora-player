@@ -1,6 +1,7 @@
 //! Interface: um único `Entity<Aurora>` guarda o estado do player e desenha tudo.
 
 mod actions;
+mod bottom_nav;
 mod browse;
 mod cast_menu;
 mod context_menu;
@@ -17,6 +18,7 @@ mod page;
 mod pages;
 mod player_bar;
 mod rating;
+pub mod responsive;
 mod scrobble_settings;
 pub mod selection;
 mod settings;
@@ -152,6 +154,8 @@ pub enum Popover {
     Equalizer,
     Cast,
     Output,
+    /// Layout compacto: folha com o restante da navegação (o que não cabe nas abas).
+    Library,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -222,6 +226,12 @@ pub struct Aurora {
     eq_slots: Vec<BoundsSlot>,
     preamp_slot: BoundsSlot,
     hover_bar: bool,
+    /// Layout da janela neste quadro (largo ou compacto, toque, áreas seguras).
+    layout: responsive::Layout,
+    /// "Tocando agora" compacto: letra no lugar da capa.
+    np_lyrics: bool,
+    /// Layout compacto: campo de busca aberto no cabeçalho (senão, só o ícone).
+    search_open: bool,
 
     /// Menu de contexto, diálogo, popover e aviso.
     overlays: Overlays,
@@ -296,6 +306,9 @@ impl Aurora {
             eq_slots: (0..EQ_BANDS).map(|_| BoundsSlot::default()).collect(),
             preamp_slot: Default::default(),
             hover_bar: false,
+            layout: Default::default(),
+            np_lyrics: false,
+            search_open: false,
             overlays: Overlays::default(),
             cast: Default::default(),
             tags: Default::default(),
@@ -413,6 +426,11 @@ impl Aurora {
         self.smart.confirm_delete = playlist;
     }
 
+    /// "Tocando agora" compacto: letra (`true`) ou capa.
+    pub fn set_lyrics_view(&mut self, lyrics: bool) {
+        self.np_lyrics = lyrics;
+    }
+
     /// Congela o que anima (espectro, transição da cor, linha da letra) para capturas de tela.
     pub fn freeze_visuals(&mut self, bars: &[f32], lyric_line: Option<usize>) {
         for (b, v) in self.spectrum.bars.iter_mut().zip(bars) {
@@ -495,6 +513,9 @@ impl Aurora {
             self.browse.list_scroll = UniformListScrollHandle::new();
             self.browse.selection.clear();
             self.overlays.menu = None;
+            if self.overlays.popover == Some(Popover::Library) {
+                self.overlays.popover = None;
+            }
             if let Page::Album(a) = page {
                 self.queue_album_cover(a, cx);
             }
@@ -1559,7 +1580,8 @@ pub fn open_window(cx: &mut App) {
         }),
         window_background: background,
         app_owns_titlebar_drag: cfg!(target_os = "macos"),
-        window_min_size: Some(size(px(980.0), px(640.0))),
+        // Abaixo de `responsive::COMPACT_W` a interface troca para o layout compacto.
+        window_min_size: Some(size(px(360.0), px(560.0))),
         window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Server),
         app_id: Some(crate::paths::APP_ID.to_string()),
         ..Default::default()

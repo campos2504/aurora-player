@@ -6,6 +6,7 @@ use gpui::{
 };
 
 use super::input::InputStyle;
+use super::responsive::TOUCH;
 use super::theme::Theme;
 use super::widgets::{drag_region, icon, icon_button};
 use super::*;
@@ -16,6 +17,7 @@ const COVER_CACHE_ITEMS: usize = 320;
 
 impl Render for Aurora {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.layout = super::responsive::Layout::of(window);
         self.refresh_rows();
         self.browse.drag_payload = if self.browse.selection.is_empty() {
             None
@@ -40,7 +42,7 @@ impl Render for Aurora {
             .size_full()
             .relative()
             .overflow_hidden()
-            .font_family(".SystemUIFont")
+            .font_family(crate::ui::theme::UI_FONT)
             .text_color(theme.text)
             .text_size(px(14.0))
             .bg(theme.base)
@@ -62,22 +64,11 @@ impl Render for Aurora {
             .child(
                 // Todas as capas da janela passam por um cache com limite (LRU).
                 gpui::image_cache(super::image_lru::lru_images("covers", COVER_CACHE_ITEMS)).size_full().child(
-                    div()
-                        .flex()
-                        .flex_col()
-                        .size_full()
-                        .child(
-                            div().flex().flex_1().min_h_0().child(self.render_sidebar(&theme, window, cx)).child(
-                                div()
-                                    .flex()
-                                    .flex_col()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .child(self.render_header(&theme, window, cx))
-                                    .child(div().flex_1().min_h_0().child(self.render_page(&theme, window, cx))),
-                            ),
-                        )
-                        .child(self.render_player_bar(&theme, window, cx)),
+                    if self.layout.compact {
+                        self.render_compact(&theme, window, cx)
+                    } else {
+                        self.render_wide(&theme, window, cx)
+                    },
                 ),
             )
             .children(self.render_overlays(&theme, window, cx))
@@ -86,6 +77,85 @@ impl Render for Aurora {
 }
 
 impl Aurora {
+    /// Layout largo: barra lateral, cabeçalho e página, barra de reprodução embaixo.
+    fn render_wide(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .child(
+                div().flex().flex_1().min_h_0().child(self.render_sidebar(theme, window, cx)).child(
+                    div()
+                        .flex()
+                        .flex_col()
+                        .flex_1()
+                        .min_w_0()
+                        .child(self.render_header(theme, window, cx))
+                        .child(div().flex_1().min_h_0().child(self.render_page(theme, window, cx))),
+                ),
+            )
+            .child(self.render_player_bar(theme, window, cx))
+            .into_any_element()
+    }
+
+    /// Layout compacto: cabeçalho com busca, página, mini-player e abas, dentro das áreas
+    /// seguras. Deitado, as abas viram um trilho à esquerda. "Tocando agora" ocupa a tela
+    /// toda (sem mini-player nem abas).
+    fn render_compact(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let safe = self.layout.safe;
+        let full_screen = self.browse.page == Page::NowPlaying;
+        let rail = self.nav_rail();
+        let main = div()
+            .flex()
+            .flex_col()
+            .flex_1()
+            .min_w_0()
+            .child(self.render_header(theme, window, cx))
+            .child(div().flex_1().min_h_0().child(self.render_page(theme, window, cx)))
+            .when(!full_screen, |el| el.child(self.render_player_bar(theme, window, cx)))
+            .when(!full_screen && !rail, |el| el.child(self.render_bottom_nav(theme, cx)));
+        div()
+            .flex()
+            .size_full()
+            .pt(px(safe.top))
+            .pb(px(safe.bottom))
+            .pl(px(safe.left))
+            .pr(px(safe.right))
+            .when(!full_screen && rail, |el| el.child(self.render_bottom_nav(theme, cx)))
+            .child(main)
+            .into_any_element()
+    }
+
+    /// Compacto e baixo (celular deitado): cabeçalhos de página numa linha só.
+    pub fn short_height(&self) -> bool {
+        self.layout.compact && self.layout.height < 560.0
+    }
+
+    /// Compacto e deitado: navegação num trilho vertical à esquerda.
+    pub fn nav_rail(&self) -> bool {
+        self.layout.compact && !self.layout.portrait()
+    }
+
+    /// Margem horizontal do conteúdo das páginas.
+    pub fn pad(&self) -> f32 {
+        if self.layout.compact { super::metrics::COMPACT_PAD } else { super::metrics::PAD }
+    }
+
+    /// Altura ocupada embaixo pela barra de reprodução (ou mini-player + abas), para
+    /// posicionar avisos e popovers acima dela.
+    pub fn bottom_chrome(&self) -> f32 {
+        use super::metrics::{BAR_H, MINI_H, NAV_H};
+        if !self.layout.compact {
+            BAR_H
+        } else if self.browse.page == Page::NowPlaying {
+            self.layout.safe.bottom + 64.0
+        } else if self.nav_rail() {
+            self.layout.safe.bottom + MINI_H - 14.0
+        } else {
+            self.layout.safe.bottom + NAV_H + MINI_H - 14.0
+        }
+    }
+
     /// Brilhos coloridos atrás do vidro, na cor da capa atual.
     fn render_backdrop(&self, theme: &Theme) -> impl IntoElement {
         let glow = |size: f32, a: f32| {
@@ -109,9 +179,63 @@ impl Aurora {
             .child(glow(360.0, 0.07).bottom(px(-200.0)).right(px(-60.0)))
     }
 
-    fn render_header(&mut self, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    /// Cabeçalho: voltar, área de arraste (no compacto, a busca) e selos de EQ e timer.
+    fn render_header(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_back = !self.browse.history.is_empty();
         let windows = cfg!(target_os = "windows");
+        let compact = self.layout.compact;
+        let middle = if !compact {
+            drag_region().flex_1().h_full().into_any_element()
+        } else if self.browse.page == Page::NowPlaying {
+            div()
+                .flex_1()
+                .flex()
+                .justify_center()
+                .text_size(px(13.0))
+                .font_weight(FontWeight::SEMIBOLD)
+                .text_color(theme.text_muted)
+                .child("Tocando agora")
+                .into_any_element()
+        } else if self.search_open || !self.browse.search.text.is_empty() {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(4.0))
+                .child(div().flex_1().min_w_0().child(self.render_search(theme, window, cx)))
+                .child(
+                    div()
+                        .id("search-cancel")
+                        .px(px(10.0))
+                        .h(px(TOUCH))
+                        .flex()
+                        .items_center()
+                        .cursor_pointer()
+                        .text_size(px(14.0))
+                        .text_color(theme.accent)
+                        .child("Cancelar")
+                        .on_click(cx.listener(|this, _, window, cx| {
+                            this.close_search(window, cx);
+                        })),
+                )
+                .into_any_element()
+        } else {
+            div()
+                .flex_1()
+                .flex()
+                .justify_end()
+                .child(icon_button("search-open", Icon::Search, 20.0, theme.text, theme).size(px(TOUCH)).on_click(
+                    cx.listener(|this, _, window, cx| {
+                        this.search_open = true;
+                        window.focus(&this.browse.search.input.focus_handle(cx), cx);
+                        cx.notify()
+                    }),
+                ))
+                .into_any_element()
+        };
+        // No compacto, "voltar" só aparece fora das abas (álbum, artista, playlist…).
+        let show_back = !compact || (can_back && !super::bottom_nav::is_tab_root(self.browse.page));
         let badge = |ic: Icon, color: Hsla, bg: Hsla| {
             div()
                 .flex()
@@ -125,25 +249,28 @@ impl Aurora {
                 .text_color(color)
                 .child(icon(ic, 12.0, color))
         };
+        // Janela estreita no macOS: o cabeçalho divide a faixa de cima com os botões da janela.
+        let traffic_lights = compact && !self.layout.touch && cfg!(target_os = "macos");
+        let back_icon =
+            if compact && self.browse.page == Page::NowPlaying { Icon::ChevronDown } else { Icon::ChevronLeft };
         div()
             .h(px(52.0))
             .flex_none()
             .flex()
             .items_center()
             .gap(px(4.0))
-            .pl(px(16.0))
-            .child(
-                icon_button(
-                    "back",
-                    Icon::ChevronLeft,
-                    18.0,
-                    if can_back { theme.text } else { theme.text_faint },
-                    theme,
+            .pl(px(if traffic_lights { 78.0 } else { 16.0 }))
+            .when(compact, |el| el.relative())
+            .when(compact && !self.layout.touch, |el| el.child(drag_region().absolute().top_0().left_0().size_full()))
+            .when(show_back, |el| {
+                el.child(
+                    icon_button("back", back_icon, 18.0, if can_back { theme.text } else { theme.text_faint }, theme)
+                        .when(compact, |el| el.size(px(TOUCH)))
+                        .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
                 )
-                .on_click(cx.listener(|this, _, _, cx| this.go_back(cx))),
-            )
-            .child(drag_region().flex_1().h_full())
-            .when(self.eq.enabled(), |el| {
+            })
+            .child(middle)
+            .when(self.eq.enabled() && !compact, |el| {
                 el.child(
                     badge(Icon::Sliders, theme.accent, theme.accent_alpha(0.16))
                         .id("eq-badge")
@@ -156,7 +283,7 @@ impl Aurora {
                         })),
                 )
             })
-            .when_some(self.playback.sleep, |el, sleep| {
+            .when_some(self.playback.sleep.filter(|_| !compact), |el, sleep| {
                 let label = match sleep {
                     SleepTimer::EndOfTrack => "Fim da faixa".to_string(),
                     SleepTimer::At(at) => {
@@ -166,7 +293,7 @@ impl Aurora {
                 };
                 el.child(badge(Icon::Moon, theme.text_muted, theme.glass_strong).child(label))
             })
-            .child(div().w(px(if windows { 8.0 } else { 16.0 })))
+            .child(div().w(px(if windows || compact { 8.0 } else { 16.0 })))
             .when(windows, |el| el.child(window_controls(theme)))
     }
 

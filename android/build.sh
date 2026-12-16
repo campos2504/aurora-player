@@ -25,6 +25,9 @@ if [[ -z "${JAVA_HOME:-}" && -d "/Applications/Android Studio.app/Contents/jbr/C
     export JAVA_HOME="/Applications/Android Studio.app/Contents/jbr/Contents/Home"
 fi
 
+# Um único target dir para desktop e Android (evita dois `target/` de vários GB).
+export CARGO_TARGET_DIR="${CARGO_TARGET_DIR:-$HERE/../target}"
+
 cd "$HERE"
 cargo_flags=()
 [[ "$PROFILE" == release ]] && cargo_flags+=(--release)

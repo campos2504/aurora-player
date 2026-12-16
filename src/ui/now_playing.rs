@@ -18,6 +18,9 @@ impl Aurora {
     pub fn render_now_playing(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(track) = self.current_track().cloned() else { return render_nothing_playing(theme, cx) };
         self.follow_lyrics();
+        if self.layout.compact {
+            return self.render_now_playing_compact(&track, theme, cx);
+        }
         let viewport = window.viewport_size();
         let avail_h = viewport.height / px(1.0) - 52.0 - 120.0 - 150.0;
         let cover_size = avail_h.clamp(200.0, 380.0);
@@ -51,6 +54,89 @@ impl Aurora {
             )
             .child(self.render_visualizer(theme, 120.0))
             .into_any_element()
+    }
+
+    /// Tela cheia do layout compacto: capa (ou a letra) e, abaixo dela (ao lado, com a tela
+    /// deitada), título, barra de progresso, controles e os botões secundários.
+    fn render_now_playing_compact(&mut self, track: &Track, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let l = self.layout;
+        let portrait = l.portrait();
+        let avail_h = l.height - l.safe.top - l.safe.bottom - 52.0;
+        let avail_w = l.content_width() - 48.0;
+        let art_size =
+            if portrait { avail_w.min(avail_h - 330.0) } else { (avail_h - 24.0).min(avail_w * 0.45) }.max(120.0);
+        let art = if self.np_lyrics {
+            div()
+                .size_full()
+                .px(px(18.0))
+                .pt(px(14.0))
+                .rounded(px(20.0))
+                .bg(theme.glass)
+                .border_1()
+                .border_color(theme.border)
+                .child(self.render_lyrics_panel(track, theme, cx))
+                .into_any_element()
+        } else {
+            div()
+                .rounded(px(20.0))
+                .shadow(glow(theme.accent_alpha(0.45), 60.0, 4.0))
+                .child(cover(track.cover.as_ref(), art_size, 20.0, theme))
+                .into_any_element()
+        };
+        let art_area = div().flex().items_center().justify_center().min_h_0().child(art);
+        let controls = self.render_compact_controls(track, theme, cx);
+        let body = if portrait {
+            div().flex().flex_col().gap(px(20.0)).child(art_area.flex_1().w_full()).child(controls)
+        } else {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(32.0))
+                .child(art_area.flex_none().w(px(art_size)).h_full())
+                .child(div().flex_1().min_w_0().child(controls))
+        };
+        body.size_full().px(px(24.0)).pb(px(16.0)).into_any_element()
+    }
+
+    /// Título e favoritar, progresso, controles grandes e a fileira de botões secundários.
+    fn render_compact_controls(&self, track: &Track, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let idx = self.playback.now.as_ref().map(|n| n.track).unwrap_or_default();
+        let fav = self.is_favorite(idx);
+        div()
+            .flex_none()
+            .flex()
+            .flex_col()
+            .gap(px(14.0))
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(10.0))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .child(
+                                div()
+                                    .truncate()
+                                    .text_size(px(22.0))
+                                    .font_weight(FontWeight::BOLD)
+                                    .child(track.title.clone()),
+                            )
+                            .child(div().truncate().text_size(px(14.0)).text_color(theme.text_muted).child(format!(
+                                "{} — {}",
+                                track.display_artist(),
+                                track.display_album()
+                            ))),
+                    )
+                    .child(fav_button("np-fav", fav, 22.0, theme).on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_favorite(idx);
+                        cx.notify()
+                    }))),
+            )
+            .child(self.bar_progress(theme, cx))
+            .child(self.bar_controls(true, theme, cx))
+            .child(div().flex().justify_between().children(self.player_actions(theme, cx)))
     }
 
     /// Rola a letra até a linha do momento quando ela muda.

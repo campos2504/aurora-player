@@ -7,7 +7,6 @@ use gpui::{
 };
 
 use super::input::{InputStyle, TextInputEvent};
-use super::metrics::BAR_H;
 use super::theme::Theme;
 use super::widgets::{
     backdrop_layer, bounds_probe, centered, dialog, dim_color, floating_surface, glow, icon, input_box, menu_item,
@@ -23,14 +22,16 @@ impl Aurora {
     pub fn render_overlays(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut layers = Vec::new();
         if let Some(p) = self.overlays.popover {
-            layers.push(self.backdrop("popover-backdrop", false, cx));
-            layers.push(match p {
+            layers.push(self.backdrop("popover-backdrop", p == Popover::Library, cx));
+            let panel = match p {
                 Popover::Equalizer => self.render_equalizer(theme, cx),
                 Popover::Speed => self.render_speed(theme, cx),
                 Popover::Sleep => self.render_sleep(theme, cx),
                 Popover::Cast => self.render_cast(theme, cx),
                 Popover::Output => self.render_output_menu(theme, cx),
-            });
+                Popover::Library => self.render_library_sheet(theme, cx),
+            };
+            layers.push(if p == Popover::Library { panel } else { self.place_popover(p, panel) });
         }
         if self.overlays.menu.is_some() {
             layers.push(self.backdrop("menu-backdrop", false, cx));
@@ -53,7 +54,7 @@ impl Aurora {
             layers.push(
                 div()
                     .absolute()
-                    .bottom(px(BAR_H + 34.0))
+                    .bottom(px(self.bottom_chrome() + 34.0))
                     .left_0()
                     .w_full()
                     .flex()
@@ -78,12 +79,38 @@ impl Aurora {
         layers
     }
 
+    /// Popovers ficam acima da barra, alinhados ao botão que os abre; no layout compacto,
+    /// centralizados acima do mini-player (ou dos controles da tela "Tocando agora").
+    fn place_popover(&self, p: Popover, panel: AnyElement) -> AnyElement {
+        let bottom = self.bottom_chrome() + 26.0;
+        if self.layout.compact {
+            return div()
+                .absolute()
+                .left_0()
+                .bottom(px(bottom))
+                .w_full()
+                .px(px(8.0))
+                .flex()
+                .justify_center()
+                .child(panel)
+                .into_any_element();
+        }
+        let right = match p {
+            Popover::Equalizer => 14.0,
+            Popover::Speed => 150.0,
+            Popover::Sleep => 110.0,
+            Popover::Cast => 196.0,
+            Popover::Output | Popover::Library => 40.0,
+        };
+        div().absolute().bottom(px(bottom)).right(px(right)).child(panel).into_any_element()
+    }
+
     /// Contador flutuante da seleção múltipla, com botão para limpá-la.
     fn render_selection_pill(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         use super::widgets::TipExt;
         div()
             .absolute()
-            .bottom(px(BAR_H + 20.0))
+            .bottom(px(self.bottom_chrome() + 20.0))
             .right(px(24.0))
             .flex()
             .items_center()
@@ -186,7 +213,6 @@ impl Aurora {
 
         popover_panel(theme)
             .id("eq-panel")
-            .right(px(14.0))
             .w(px(560.0))
             .p(px(20.0))
             .flex()
@@ -313,7 +339,7 @@ impl Aurora {
     // ───────────────────────────── velocidade e timer ─────────────────────────────
 
     fn render_speed(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mut list = popover_list("speed-panel", 150.0, 180.0, "Velocidade", theme);
+        let mut list = popover_list("speed-panel", 180.0, "Velocidade", theme);
         for &s in SPEEDS {
             let active = (self.st.speed - s).abs() < 0.01;
             list = list.child(
@@ -339,7 +365,7 @@ impl Aurora {
             ("2 horas", None, 120),
             ("Ao fim da faixa", Some(SleepTimer::EndOfTrack), 0),
         ];
-        let mut list = popover_list("sleep-panel", 110.0, 200.0, "Timer de sono", theme);
+        let mut list = popover_list("sleep-panel", 200.0, "Timer de sono", theme);
         for (i, (label, special, mins)) in options.into_iter().enumerate() {
             let active = matches!(
                 (self.playback.sleep, special, mins),

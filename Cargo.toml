@@ -117,6 +117,8 @@ strip = true
 
 [profile.dev.package."*"]
 opt-level = 2
+# Dependências só com tabelas de linha (backtraces legíveis, target bem menor).
+debug = "line-tables-only"
 
 [dev-dependencies]
 gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }

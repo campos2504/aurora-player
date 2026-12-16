@@ -9,7 +9,7 @@ use super::input::{InputStyle, TextInputEvent};
 use super::theme::Theme;
 use super::widgets::{
     backdrop_layer, centered, dialog, dim_color, field_surface, icon, icon_button, input_box, menu_heading, menu_item,
-    menu_panel, nav_item, pill_button, plural, section_header, segment_group, segment_option, switch,
+    menu_panel, pill_button, plural, section_header, segment_group, segment_option, switch,
 };
 use super::*;
 use crate::assets::Icon;
@@ -191,7 +191,7 @@ impl Aurora {
         ));
         for (i, pl) in self.st.smart_playlists.iter().enumerate() {
             list = list.child(
-                nav_item(("smart", i), Icon::Wand, pl.name.clone().into(), None, page == Page::Smart(i), theme)
+                self.nav_row(("smart", i), Icon::Wand, pl.name.clone().into(), None, page == Page::Smart(i), theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Smart(i), cx))),
             );
         }

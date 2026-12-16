@@ -5,6 +5,10 @@ use gpui::{Hsla, Rgba, hsla, rgb};
 
 pub const DEFAULT_ACCENT: u32 = 0x8b5cf6;
 
+/// Fonte da interface: a do sistema no desktop. No Android a Roboto do sistema é variável e
+/// o texto sai sem negrito, então o host (`android/`) embute a Inter em pesos fixos.
+pub const UI_FONT: &str = if cfg!(target_os = "android") { "Inter" } else { ".SystemUIFont" };
+
 #[derive(Clone, Copy, Debug)]
 pub struct Theme {
     pub accent: Hsla,

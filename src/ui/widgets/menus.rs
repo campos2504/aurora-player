@@ -4,7 +4,7 @@ use gpui::{Div, ElementId, FontWeight, MouseButton, SharedString, Stateful, div,
 
 use super::{floating_surface, icon, small_caps};
 use crate::assets::Icon;
-use crate::ui::metrics::{MENU_ITEM_H, POPOVER_BOTTOM};
+use crate::ui::metrics::MENU_ITEM_H;
 use crate::ui::theme::Theme;
 
 /// Caixa de menu flutuante (menu de contexto, listas suspensas); cliques dentro não a fecham.
@@ -21,22 +21,15 @@ pub fn menu_panel(id: impl Into<ElementId>, width: f32, theme: &Theme) -> Statef
         .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
 }
 
-/// Painel ancorado acima da barra de reprodução (equalizador, velocidade, transmitir…).
+/// Painel dos popovers da barra de reprodução (equalizador, velocidade, transmitir…);
+/// quem o posiciona é `Aurora::render_overlays`.
 pub fn popover_panel(theme: &Theme) -> Div {
-    floating_surface(theme).absolute().bottom(px(POPOVER_BOTTOM)).rounded(px(20.0)).occlude()
+    floating_surface(theme).rounded(px(20.0)).occlude()
 }
 
-/// Popover em forma de lista, alinhado a `right` px da borda direita, com um título.
-pub fn popover_list(id: impl Into<ElementId>, right: f32, width: f32, title: &str, theme: &Theme) -> Stateful<Div> {
-    popover_panel(theme)
-        .id(id)
-        .right(px(right))
-        .w(px(width))
-        .p(px(8.0))
-        .flex()
-        .flex_col()
-        .gap(px(2.0))
-        .child(menu_heading(title, theme))
+/// Popover em forma de lista, com um título.
+pub fn popover_list(id: impl Into<ElementId>, width: f32, title: &str, theme: &Theme) -> Stateful<Div> {
+    popover_panel(theme).id(id).w(px(width)).p(px(8.0)).flex().flex_col().gap(px(2.0)).child(menu_heading(title, theme))
 }
 
 pub fn menu_heading(label: &str, theme: &Theme) -> impl IntoElement {

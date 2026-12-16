@@ -13,7 +13,7 @@ use gpui::{
 
 use crate::ui::metrics::ROW_H;
 use crate::ui::theme::Theme;
-use crate::ui::widgets::plural;
+use crate::ui::widgets::{long_press_area, plural};
 use crate::ui::*;
 
 impl Aurora {
@@ -30,6 +30,7 @@ impl Aurora {
 
     /// Base das linhas das listas (faixas e fila): seleção com clique, ⌘/Ctrl e Shift,
     /// `activate` no duplo clique, menu de contexto no botão direito e arraste do grupo.
+    /// Em telas de toque: tocar ativa e a pressão longa abre o menu.
     /// O chamador define fundo, destaque e conteúdo.
     fn list_row(
         &self,
@@ -40,6 +41,8 @@ impl Aurora {
         activate: fn(&mut Aurora, RowIx, &mut Context<Aurora>),
     ) -> Stateful<Div> {
         let drag = self.drag_value(row, source);
+        let touch = self.layout.touch;
+        let entity = cx.entity().downgrade();
         div()
             .id(id)
             .w_full()
@@ -55,7 +58,7 @@ impl Aurora {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if ev.click_count >= 2 {
+                    if ev.click_count >= 2 || touch {
                         this.browse.selection.select_only(row);
                         activate(this, row, cx);
                     } else {
@@ -72,7 +75,12 @@ impl Aurora {
                     cx.stop_propagation();
                 }),
             )
-            .on_drag(drag, drag_preview)
+            .when(!touch, |el| el.on_drag(drag, drag_preview))
+            .when(touch, |el| {
+                el.child(long_press_area(move |pos, _, cx| {
+                    let _ = entity.update(cx, |this, cx| this.open_row_menu(row, pos, cx));
+                }))
+            })
     }
 
     /// Botão esquerdo pressionado numa linha. Numa linha já selecionada sem modificadores
