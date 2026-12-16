@@ -721,6 +721,7 @@ impl Aurora {
                     .child(pill_button("q-clear", Some(Icon::Trash), "Limpar próximas", false, theme).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.queue.clear_upcoming();
+                            this.queue_changed();
                             this.selection.clear();
                             this.mark_dirty();
                             cx.notify()

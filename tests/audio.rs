@@ -113,3 +113,30 @@ fn measures_loudness_of_files() {
     let gain = aurora_player::loudness::gain_for(q.lufs, Some(q.peak));
     assert!(gain > 0.0, "faixa baixa deve ganhar volume: {gain}");
 }
+
+#[test]
+fn cancelled_gapless_track_never_plays() {
+    let Some(mut engine) = engine() else { return };
+    let a = write_wav("cancel-a", 0.5, 0.3);
+    let b = write_wav("cancel-b", 0.5, 0.3);
+    engine.load(&a, Duration::ZERO, false, None).unwrap();
+    engine.queue_gapless(&b, None).unwrap();
+    engine.cancel_queued();
+    assert!(!engine.has_queued());
+    // Sem a faixa enfileirada, o fim da atual é um `Ended` (o app escolhe a próxima).
+    assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
+}
+
+#[test]
+fn late_poll_reports_advance_before_end() {
+    let Some(mut engine) = engine() else { return };
+    let a = write_wav("late-a", 0.3, 0.3);
+    let b = write_wav("late-b", 0.05, 0.3);
+    engine.load(&a, Duration::ZERO, false, None).unwrap();
+    engine.queue_gapless(&b, None).unwrap();
+    // Simula a interface travada: só consulta depois que as duas faixas acabaram.
+    std::thread::sleep(Duration::from_millis(1200));
+    assert_eq!(engine.poll(), Some(EngineEvent::Advanced));
+    assert_eq!(engine.poll(), Some(EngineEvent::Ended));
+    assert_eq!(engine.poll(), None);
+}

@@ -760,6 +760,18 @@ impl Aurora {
         }
     }
 
+    /// Chame depois de qualquer mudança na fila: se a próxima faixa já estava pré-carregada
+    /// e deixou de ser a próxima, ela é descartada e a transição é planejada de novo.
+    pub fn queue_changed(&mut self) {
+        if let Some(Transition::Gapless(planned)) = self.transition {
+            let mut peek = self.queue.clone();
+            if peek.next(false) != Some(planned) {
+                self.engine.cancel_queued();
+                self.transition = None;
+            }
+        }
+    }
+
     /// A faixa pré-carregada começou a tocar (sem pausa).
     fn on_gapless_advance(&mut self, cx: &mut Context<Self>) {
         let Some(Transition::Gapless(idx)) = self.transition.take() else { return };
@@ -901,12 +913,14 @@ impl Aurora {
     pub fn toggle_shuffle(&mut self) {
         let on = !self.queue.shuffle;
         self.queue.set_shuffle(on);
+        self.queue_changed();
         self.st.shuffle = on;
         self.mark_dirty();
     }
 
     pub fn cycle_repeat(&mut self) {
         self.queue.repeat = self.queue.repeat.cycle();
+        self.queue_changed();
         self.st.repeat = self.queue.repeat;
         self.mark_dirty();
     }
@@ -964,6 +978,7 @@ impl Aurora {
         } else {
             self.queue.append(tracks);
         }
+        self.queue_changed();
         self.notify_toast(if next {
             format!("{} vai tocar em seguida", widgets::plural(n, "faixa", "faixas"))
         } else {
@@ -977,6 +992,7 @@ impl Aurora {
         let was_current = self.queue.pos.is_some_and(|p| rows.contains(&p));
         let playing = self.is_playing();
         self.queue.remove_many(rows);
+        self.queue_changed();
         if was_current {
             match self.queue.current() {
                 Some(i) => self.start_track(i, Duration::ZERO, !playing, cx),
@@ -992,6 +1008,7 @@ impl Aurora {
     /// Arrastar e soltar na fila.
     pub fn move_queue_rows(&mut self, rows: &[usize], to: usize) {
         let moved = self.queue.move_items(rows, to);
+        self.queue_changed();
         if self.page == Page::Queue {
             self.selection.set(moved);
         }
