@@ -13,10 +13,10 @@ pub mod library;
 pub mod library_store;
 pub mod loudness;
 pub mod lyrics;
-#[cfg(not(target_os = "android"))]
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
 pub mod media;
-// Android (spike): stub sem souvlaki.
-#[cfg(target_os = "android")]
+// Mobile (spike): stub sem souvlaki.
+#[cfg(any(target_os = "android", target_os = "ios"))]
 #[path = "media_android.rs"]
 pub mod media;
 pub mod online;

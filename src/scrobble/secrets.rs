@@ -14,8 +14,6 @@ use std::path::PathBuf;
 
 use crate::{fsutil, paths};
 
-const SERVICE: &str = "aurora-player";
-
 pub const LISTENBRAINZ_TOKEN: &str = "listenbrainz-token";
 pub const LASTFM_SESSION: &str = "lastfm-session";
 pub const LASTFM_SECRET: &str = "lastfm-secret";
@@ -31,13 +29,9 @@ fn use_keyring() -> bool {
 /// Lê um segredo (cofre primeiro, depois o arquivo).
 pub fn get(name: &str) -> Option<String> {
     if use_keyring()
-        && let Ok(entry) = keyring::Entry::new(SERVICE, name)
+        && let Some(v) = vault::get(name)
     {
-        match entry.get_password() {
-            Ok(v) => return Some(v),
-            Err(keyring::Error::NoEntry) => {}
-            Err(err) => log::warn!("cofre do sistema indisponível ({name}): {err}"),
-        }
+        return Some(v);
     }
     FileStore::new(file_path()).get(name)
 }
@@ -45,15 +39,49 @@ pub fn get(name: &str) -> Option<String> {
 /// Grava (ou apaga, com `None`) um segredo. Prefere o cofre; se falhar, usa o arquivo.
 pub fn set(name: &str, value: Option<&str>) {
     let file = FileStore::new(file_path());
-    let in_keyring = use_keyring()
-        && keyring::Entry::new(SERVICE, name).is_ok_and(|entry| match value {
-            Some(v) => entry.set_password(v).map_err(|e| log::warn!("cofre do sistema: {e}")).is_ok(),
-            None => matches!(entry.delete_credential(), Ok(()) | Err(keyring::Error::NoEntry)),
-        });
+    let in_keyring = use_keyring() && vault::set(name, value);
     // No cofre: garante que não sobra cópia no arquivo. Fora dele: o arquivo é a fonte.
     let file_value = if in_keyring { None } else { value };
     if file_value.is_some() || file.get(name).is_some() {
         file.set(name, file_value);
+    }
+}
+
+/// Cofre do sistema via `keyring` (desktop).
+#[cfg(not(any(target_os = "android", target_os = "ios")))]
+mod vault {
+    const SERVICE: &str = "aurora-player";
+
+    pub fn get(name: &str) -> Option<String> {
+        let entry = keyring::Entry::new(SERVICE, name).ok()?;
+        match entry.get_password() {
+            Ok(v) => Some(v),
+            Err(keyring::Error::NoEntry) => None,
+            Err(err) => {
+                log::warn!("cofre do sistema indisponível ({name}): {err}");
+                None
+            }
+        }
+    }
+
+    pub fn set(name: &str, value: Option<&str>) -> bool {
+        keyring::Entry::new(SERVICE, name).is_ok_and(|entry| match value {
+            Some(v) => entry.set_password(v).map_err(|e| log::warn!("cofre do sistema: {e}")).is_ok(),
+            None => matches!(entry.delete_credential(), Ok(()) | Err(keyring::Error::NoEntry)),
+        })
+    }
+}
+
+/// Mobile (spike): sem cofre por enquanto (Android Keystore / iOS Keychain ficam para depois);
+/// tudo vai para o arquivo privado do app.
+#[cfg(any(target_os = "android", target_os = "ios"))]
+mod vault {
+    pub fn get(_: &str) -> Option<String> {
+        None
+    }
+
+    pub fn set(_: &str, _: Option<&str>) -> bool {
+        false
     }
 }
 
