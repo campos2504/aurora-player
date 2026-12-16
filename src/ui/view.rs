@@ -13,10 +13,18 @@ use super::*;
 use crate::assets::Icon;
 
 pub const SIDEBAR_W: f32 = 248.0;
+/// Capas mantidas decodificadas na memória (miniaturas ≈ 64–800 KB cada).
+const COVER_CACHE_ITEMS: usize = 320;
 
 impl Render for Aurora {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_rows();
+        self.drag_payload = if self.selection.is_empty() {
+            None
+        } else {
+            let (rows, tracks) = self.selected_rows_tracks();
+            Some((rows.into(), tracks.into()))
+        };
         let theme = self.theme();
         let title = match self.current_track() {
             Some(t) => format!("{} — {}", t.title, t.display_artist()),
@@ -141,6 +149,8 @@ impl Render for Aurora {
             }))
             .child(self.render_backdrop(&theme))
             .child(
+                // Todas as capas da janela passam por um cache com limite (LRU).
+                gpui::image_cache(super::image_lru::lru_images("covers", COVER_CACHE_ITEMS)).size_full().child(
                 div()
                     .flex()
                     .flex_col()
@@ -157,6 +167,7 @@ impl Render for Aurora {
                         ),
                     )
                     .child(self.render_player_bar(&theme, window, cx)),
+                ),
             )
             .children(self.render_overlays(&theme, window, cx))
             .child(self.render_drag_tracker(cx))

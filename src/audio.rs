@@ -10,13 +10,15 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
-use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
+use rodio::mixer::Mixer;
+use rodio::{ChannelCount, Decoder, MixerDeviceSink, Player, SampleRate, Source};
 
 use crate::dsp::{Analyzer, DspParams, Fader, Processor};
+use crate::output::{self, OutputInfo};
 
 /// Fonte que passa cada amostra pelo equalizador/ganho, aplica o fader do deck
 /// e alimenta o analisador.
@@ -24,10 +26,14 @@ struct DspSource<S: Source> {
     inner: S,
     processor: Processor,
     fader: Arc<Fader>,
+    /// Faixa pré-carregada que deixou de ser a próxima: termina na hora, sem tocar nada.
+    cancelled: Arc<AtomicBool>,
     channel: usize,
     gain: f32,
     gain_step: f32,
     frames_left: u32,
+    /// Modo bit-perfect: a amostra passa intacta (só alimenta o visualizador).
+    bypass: bool,
 }
 
 const FADE_BLOCK: u32 = 64;
@@ -37,11 +43,19 @@ impl<S: Source> Iterator for DspSource<S> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         let sample = self.inner.next()?;
         let channels = self.inner.channels().get() as usize;
         let rate = self.inner.sample_rate().get();
         if self.channel >= channels {
             self.channel = 0;
+        }
+        if self.bypass {
+            self.processor.observe(sample, self.channel, channels, rate);
+            self.channel = (self.channel + 1) % channels.max(1);
+            return Some(sample);
         }
         if self.channel == 0 {
             // O fader anda em blocos; dentro do bloco o ganho é interpolado por quadro.
@@ -103,9 +117,10 @@ struct Deck {
     fader: Arc<Fader>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Item {
     generation: u64,
+    cancelled: Arc<AtomicBool>,
 }
 
 pub struct AudioEngine {
@@ -119,31 +134,49 @@ pub struct AudioEngine {
     current: Option<Item>,
     queued: Option<Item>,
     finished: Arc<AtomicU64>,
-    /// Deck que está saindo num crossfade e quando ele pode ser limpo.
-    fading_out: Option<(usize, Instant)>,
+    /// Deck que está saindo num crossfade; é limpo quando o fade chega a zero.
+    fading_out: Option<usize>,
+    /// Evento já detectado mas ainda não entregue (ex.: `Ended` logo após `Advanced`).
+    pending: Option<EngineEvent>,
     volume: f32,
     speed: f32,
     pub device_error: Option<String>,
+    /// Dispositivo escolhido pelo usuário (`None` = padrão do sistema).
+    device: Option<String>,
+    bit_perfect: bool,
+    /// Como o stream atual foi aberto.
+    output: Option<OutputInfo>,
+    /// Formato (taxa, canais) pedido na última abertura do stream; `None` = padrão do dispositivo.
+    opened_for: Option<(u32, u16)>,
+    /// Formato da faixa carregada por último.
+    track_format: Option<(u32, u16)>,
+    /// Geração do stream que avisou que o dispositivo sumiu (0 = nenhum aviso).
+    lost: Arc<AtomicU64>,
+    stream_generation: u64,
+    /// Mixer do stream atual (decks novos são ligados nele).
+    mixer: Option<Mixer>,
+    /// Último instante (ms desde `epoch`) em que a thread de áudio puxou amostras do mixer.
+    heartbeat: Arc<AtomicU64>,
+    epoch: Instant,
+    opened_at: Instant,
 }
 
 impl AudioEngine {
     pub fn new() -> Self {
-        let (sink, decks, device_error) = match open_output() {
-            Ok(mut sink) => {
-                sink.log_on_drop(false);
-                let decks = (0..2)
-                    .map(|_| Deck { player: Player::connect_new(sink.mixer()), fader: Arc::new(Fader::new(1.0)) })
-                    .collect();
-                (Some(sink), decks, None)
-            }
-            Err(err) => {
-                log::error!("sem dispositivo de áudio: {err}");
-                (None, Vec::new(), Some(err.to_string()))
-            }
-        };
+        Self::with_output(None, false)
+    }
+
+    /// Abre o dispositivo `device` (ou o padrão, se `None` ou ausente).
+    pub fn with_output(device: Option<String>, bit_perfect: bool) -> Self {
+        let mut engine = Self::without_stream(device, bit_perfect);
+        let _ = engine.open_stream(None);
+        engine
+    }
+
+    fn without_stream(device: Option<String>, bit_perfect: bool) -> Self {
         Self {
-            _sink: sink,
-            decks,
+            _sink: None,
+            decks: Vec::new(),
             active: 0,
             params: Arc::new(DspParams::new()),
             analyzer: Arc::new(Analyzer::new()),
@@ -152,10 +185,156 @@ impl AudioEngine {
             queued: None,
             finished: Arc::new(AtomicU64::new(0)),
             fading_out: None,
+            pending: None,
             volume: 1.0,
             speed: 1.0,
-            device_error,
+            device_error: None,
+            device,
+            bit_perfect,
+            output: None,
+            opened_for: None,
+            track_format: None,
+            lost: Arc::new(AtomicU64::new(0)),
+            stream_generation: 0,
+            mixer: None,
+            heartbeat: Arc::new(AtomicU64::new(0)),
+            epoch: Instant::now(),
+            opened_at: Instant::now(),
         }
+    }
+
+    /// Liga os decks a `mixer` (e o batimento que prova que a thread de áudio está viva).
+    fn attach(&mut self, mixer: Mixer, format: (ChannelCount, SampleRate)) {
+        self.heartbeat.store(0, Ordering::Relaxed);
+        self.opened_at = Instant::now();
+        mixer.add(Heartbeat::new(format, self.heartbeat.clone(), self.epoch));
+        self.decks = (0..2).map(|_| Deck { player: Player::connect_new(&mixer), fader: Arc::new(Fader::new(1.0)) }).collect();
+        self.mixer = Some(mixer);
+    }
+
+    /// Esvazia o deck sem bloquear: `Player::clear()` espera a thread de áudio consumir a fila
+    /// (`sleep_until_end`) e trava a interface para sempre se o dispositivo morreu. Trocar o
+    /// `Player` por um novo só marca o antigo como parado (o `Drop` dele não espera nada).
+    fn reset_deck(&mut self, deck: usize) {
+        let Some(mixer) = &self.mixer else { return };
+        if let Some(d) = self.decks.get_mut(deck) {
+            d.player = Player::connect_new(mixer);
+            d.fader.set(1.0);
+        }
+    }
+
+    /// A thread de áudio está consumindo o mixer: sem aviso de perda e com batimento recente
+    /// (logo depois de abrir, ainda sem batimento, damos um segundo de tolerância).
+    pub fn stream_alive(&self) -> bool {
+        let lost = self.lost.load(Ordering::Acquire);
+        if self.mixer.is_none() || (lost != 0 && lost == self.stream_generation) {
+            return false;
+        }
+        let beat = self.heartbeat.load(Ordering::Acquire);
+        let now = self.epoch.elapsed().as_millis() as u64;
+        if beat == 0 { self.opened_at.elapsed() < Duration::from_secs(1) } else { now.saturating_sub(beat) < 500 }
+    }
+
+    /// `Player::try_seek` espera a resposta da thread de áudio; com o stream morto isso nunca
+    /// chega. Só busca quando o stream está vivo (após a reabertura, a faixa é recarregada na posição).
+    fn seek_player(player: &Player, pos: Duration) {
+        if let Err(err) = player.try_seek(pos) {
+            log::warn!("seek falhou: {err}");
+        }
+    }
+
+    /// (Re)abre o stream de saída e recria os decks. Descarta o que estava carregado.
+    fn open_stream(&mut self, target: Option<(u32, u16)>) -> Result<()> {
+        // Solta o stream antigo antes de abrir o novo (soltar `Player`/stream não bloqueia): no macOS
+        // a abertura pode mudar a taxa do mesmo aparelho, e os dois não podem disputar o relógio.
+        self.decks.clear();
+        self.mixer = None;
+        self._sink = None;
+        self.current = None;
+        self.queued = None;
+        self.pending = None;
+        self.fading_out = None;
+        self.analyzer.clear();
+        self.set_active(0);
+        self.opened_for = None;
+        self.stream_generation += 1;
+        let generation = self.stream_generation;
+        let lost = self.lost.clone();
+        let on_error = move |err: rodio::cpal::Error| {
+            use rodio::cpal::ErrorKind;
+            match err.kind() {
+                ErrorKind::DeviceNotAvailable | ErrorKind::StreamInvalidated => {
+                    log::warn!("saída de áudio perdida: {err}");
+                    lost.store(generation, Ordering::Release);
+                }
+                _ => log::debug!("aviso do stream de áudio: {err}"),
+            }
+        };
+        match output::open_sink(self.device.as_deref(), target, on_error) {
+            Ok((mut sink, info)) => {
+                sink.log_on_drop(false);
+                log::info!("saída: {} · {} canais · {:?}", info.device, info.channels, sink.config());
+                self.attach(sink.mixer().clone(), (sink.config().channel_count(), sink.config().sample_rate()));
+                self._sink = Some(sink);
+                self.output = Some(info);
+                self.opened_for = target;
+                self.device_error = None;
+                Ok(())
+            }
+            Err(err) => {
+                log::error!("sem dispositivo de áudio: {err}");
+                self.output = None;
+                self.device_error = Some(err.to_string());
+                Err(anyhow!("nenhum dispositivo de áudio disponível: {err}"))
+            }
+        }
+    }
+
+    /// Troca o dispositivo e/ou o modo bit-perfect, reabrindo o stream. O que estava tocando é
+    /// descartado: quem chama recarrega a faixa (posição e pausa) com `load`.
+    pub fn set_output(&mut self, device: Option<String>, bit_perfect: bool) -> Result<()> {
+        self.device = device;
+        self.bit_perfect = bit_perfect;
+        let target = if bit_perfect { self.track_format } else { None };
+        self.open_stream(target)
+    }
+
+    /// Reabre o stream com as escolhas atuais (ex.: depois que o dispositivo sumiu).
+    pub fn reopen(&mut self) -> Result<()> {
+        self.set_output(self.device.clone(), self.bit_perfect)
+    }
+
+    /// `true` uma vez depois que o stream atual avisou que o dispositivo sumiu ou foi invalidado.
+    pub fn take_device_lost(&self) -> bool {
+        let generation = self.lost.swap(0, Ordering::AcqRel);
+        generation != 0 && generation == self.stream_generation
+    }
+
+    pub fn output(&self) -> Option<&OutputInfo> {
+        self.output.as_ref()
+    }
+
+    pub fn bit_perfect(&self) -> bool {
+        self.bit_perfect
+    }
+
+    /// Modo bit-perfect ligado e o stream no formato exato da faixa atual.
+    pub fn is_bit_perfect_now(&self) -> bool {
+        self.bit_perfect
+            && self.track_format.zip(self.output.as_ref()).is_some_and(|((rate, ch), out)| out.matches(rate, ch))
+    }
+
+    fn player_volume(&self) -> f32 {
+        // Bit-perfect: ganho exatamente 1.0 (o volume fica no DAC); só o mudo continua valendo.
+        if self.bit_perfect {
+            if self.volume > 0.0 { 1.0 } else { 0.0 }
+        } else {
+            perceptual(self.volume)
+        }
+    }
+
+    fn player_speed(&self) -> f32 {
+        if self.bit_perfect { 1.0 } else { self.speed }
     }
 
     fn decode(path: &Path) -> Result<Decoder<BufReader<File>>> {
@@ -177,21 +356,24 @@ impl AudioEngine {
         let decoder = Self::decode(path)?;
         let generation = self.next_generation;
         self.next_generation += 1;
+        let cancelled = Arc::new(AtomicBool::new(false));
         let d = &self.decks[deck];
         d.player.append(DspSource {
             inner: decoder,
             processor: Processor::new(self.params.clone(), self.analyzer.clone(), gain_db, deck as u8),
             fader: d.fader.clone(),
+            cancelled: cancelled.clone(),
             channel: 0,
             gain: d.fader.gain(),
             gain_step: 0.0,
             frames_left: 0,
+            bypass: self.bit_perfect,
         });
         let finished = self.finished.clone();
         d.player.append(rodio::source::EmptyCallback::new(Box::new(move || {
             finished.fetch_max(generation, Ordering::AcqRel);
         })));
-        Ok(Item { generation })
+        Ok(Item { generation, cancelled })
     }
 
     fn deck(&self) -> Option<&Deck> {
@@ -205,26 +387,31 @@ impl AudioEngine {
 
     /// Carrega e começa a tocar um arquivo (troca seca: limpa os dois decks).
     pub fn load(&mut self, path: &Path, start: Duration, paused: bool, gain_db: Option<f32>) -> Result<()> {
+        // Decodifica antes de parar o que está tocando: se o arquivo falhar, nada muda.
+        let format = source_format(&Self::decode(path)?);
+        self.track_format = Some(format);
+        // Bit-perfect: reabre o stream na taxa nativa da faixa (sem reamostragem).
+        if self.bit_perfect && self.opened_for != Some(format) {
+            let _ = self.open_stream(Some(format));
+        }
         if self.decks.is_empty() {
             return Err(anyhow!("nenhum dispositivo de áudio disponível"));
         }
-        // Decodifica antes de parar o que está tocando: se o arquivo falhar, nada muda.
-        Self::decode(path)?;
-        for d in &self.decks {
-            d.player.clear();
-            d.fader.set(1.0);
+        for deck in 0..self.decks.len() {
+            self.reset_deck(deck);
         }
         self.fading_out = None;
-        self.queued = None;
+        self.pending = None;
+        self.cancel_queued();
         self.analyzer.clear();
         let deck = self.active;
         let item = self.append(deck, path, gain_db)?;
         self.current = Some(item);
         let player = &self.decks[deck].player;
-        player.set_volume(perceptual(self.volume));
-        player.set_speed(self.speed);
-        if start > Duration::from_millis(500) {
-            let _ = player.try_seek(start);
+        player.set_volume(self.player_volume());
+        player.set_speed(self.player_speed());
+        if start > Duration::from_millis(500) && self.stream_alive() {
+            Self::seek_player(player, start);
         }
         if paused {
             player.pause();
@@ -235,13 +422,18 @@ impl AudioEngine {
     }
 
     /// Enfileira a próxima faixa no deck ativo para tocar sem nenhuma pausa.
-    pub fn queue_gapless(&mut self, path: &Path, gain_db: Option<f32>) -> Result<()> {
+    /// `false` quando não dá para emendar: no modo bit-perfect, uma faixa com outra taxa precisa
+    /// reabrir o stream, então a troca acontece normalmente no fim (com `load`).
+    pub fn queue_gapless(&mut self, path: &Path, gain_db: Option<f32>) -> Result<bool> {
         if self.current.is_none() || self.queued.is_some() {
-            return Ok(());
+            return Ok(true);
+        }
+        if self.bit_perfect && Some(source_format(&Self::decode(path)?)) != self.track_format {
+            return Ok(false);
         }
         let deck = self.active;
         self.queued = Some(self.append(deck, path, gain_db)?);
-        Ok(())
+        Ok(true)
     }
 
     pub fn has_queued(&self) -> bool {
@@ -250,25 +442,24 @@ impl AudioEngine {
 
     /// Começa a próxima faixa no outro deck, fazendo o crossfade em `secs` segundos.
     pub fn crossfade_to(&mut self, path: &Path, secs: f32, gain_db: Option<f32>) -> Result<()> {
-        if self.decks.len() < 2 {
+        if self.decks.len() < 2 || self.bit_perfect {
             return self.load(path, Duration::ZERO, false, gain_db);
         }
         let old = self.active;
         let new = 1 - old;
-        let incoming = &self.decks[new];
-        incoming.player.clear();
-        incoming.fader.set(0.0);
+        self.reset_deck(new);
+        self.decks[new].fader.set(0.0);
         let item = self.append(new, path, gain_db)?;
         let incoming = &self.decks[new];
-        incoming.player.set_volume(perceptual(self.volume));
-        incoming.player.set_speed(self.speed);
+        incoming.player.set_volume(self.player_volume());
+        incoming.player.set_speed(self.player_speed());
         incoming.player.play();
         incoming.fader.fade_to(1.0, secs);
 
         // Curva de potência constante aproximada: quem sai desce um pouco mais devagar.
         self.decks[old].fader.fade_to(0.0, secs * 1.1);
-        self.fading_out = Some((old, Instant::now() + Duration::from_secs_f32(secs * 1.1 + 0.3)));
-        self.queued = None;
+        self.fading_out = Some(old);
+        self.cancel_queued();
         self.current = Some(item);
         self.set_active(new);
         Ok(())
@@ -276,33 +467,52 @@ impl AudioEngine {
 
     /// Verifica fim de faixa e limpa decks que terminaram o fade. Chame com frequência.
     pub fn poll(&mut self) -> Option<EngineEvent> {
-        if let Some((deck, until)) = self.fading_out
-            && Instant::now() >= until
-        {
-            self.decks[deck].player.clear();
-            self.decks[deck].fader.set(1.0);
-            self.fading_out = None;
+        if let Some(deck) = self.fading_out {
+            // Pelo ganho real (não pelo relógio): pausar ou mudar a velocidade no meio
+            // do crossfade não corta a faixa que está saindo antes da hora.
+            let d = &self.decks[deck];
+            if (d.fader.gain() <= 0.0 && d.fader.target() <= 0.0) || d.player.empty() {
+                self.reset_deck(deck);
+                self.fading_out = None;
+            }
+        }
+        if let Some(event) = self.pending.take() {
+            return Some(event);
         }
         let done = self.finished.load(Ordering::Acquire);
-        let current = self.current?;
+        let current = self.current.clone()?;
         if done < current.generation {
             return None;
         }
         match self.queued.take() {
-            Some(next) if done < next.generation => {
-                self.current = Some(next);
+            Some(next) => {
+                self.current = Some(next.clone());
+                // A próxima também já acabou (faixa curtíssima ou UI travada): entrega os
+                // dois eventos em ordem, para a fila andar uma vez antes de terminar.
+                if done >= next.generation {
+                    self.current = None;
+                    self.pending = Some(EngineEvent::Ended);
+                }
                 Some(EngineEvent::Advanced)
             }
-            _ => {
+            None => {
                 self.current = None;
                 Some(EngineEvent::Ended)
             }
         }
     }
 
+    /// Desiste da faixa pré-carregada (a fila mudou). Ela termina sem tocar e o app
+    /// escolhe a próxima de novo quando a atual acabar.
+    pub fn cancel_queued(&mut self) {
+        if let Some(item) = self.queued.take() {
+            item.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn play(&self) {
         for (i, d) in self.decks.iter().enumerate() {
-            if i == self.active || self.fading_out.is_some_and(|(f, _)| f == i) {
+            if i == self.active || self.fading_out == Some(i) {
                 d.player.play();
             }
         }
@@ -315,14 +525,15 @@ impl AudioEngine {
     }
 
     pub fn stop(&mut self) {
-        for d in &self.decks {
-            d.player.clear();
-            d.fader.set(1.0);
+        for deck in 0..self.decks.len() {
+            self.reset_deck(deck);
+            self.decks[deck].player.pause();
         }
         self.analyzer.clear();
         self.current = None;
-        self.queued = None;
+        self.cancel_queued();
         self.fading_out = None;
+        self.pending = None;
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -339,15 +550,16 @@ impl AudioEngine {
 
     pub fn seek(&mut self, pos: Duration) {
         // Durante um crossfade, buscar encerra a faixa que está saindo.
-        if let Some((deck, _)) = self.fading_out.take() {
-            self.decks[deck].player.clear();
-            self.decks[deck].fader.set(1.0);
+        if let Some(deck) = self.fading_out.take() {
+            self.reset_deck(deck);
+        }
+        if !self.stream_alive() {
+            log::warn!("seek ignorado: a saída de áudio não está respondendo");
+            return;
         }
         if let Some(d) = self.deck() {
             d.fader.set(1.0);
-            if let Err(err) = d.player.try_seek(pos) {
-                log::warn!("seek falhou: {err}");
-            }
+            Self::seek_player(&d.player, pos);
         }
     }
 
@@ -355,14 +567,14 @@ impl AudioEngine {
     pub fn set_volume(&mut self, volume: f32) {
         self.volume = volume.clamp(0.0, 1.0);
         for d in &self.decks {
-            d.player.set_volume(perceptual(self.volume));
+            d.player.set_volume(self.player_volume());
         }
     }
 
     pub fn set_speed(&mut self, speed: f32) {
         self.speed = speed.clamp(0.25, 3.0);
         for d in &self.decks {
-            d.player.set_speed(self.speed);
+            d.player.set_speed(self.player_speed());
         }
     }
 }
@@ -373,29 +585,169 @@ impl Default for AudioEngine {
     }
 }
 
-/// Abre a saída padrão respeitando a faixa de buffer que o dispositivo aceita.
-/// O rodio pede ~50 ms (2048 quadros a 44,1 kHz), mas alguns DACs/caixas USB só aceitam
-/// até 1024 — nesse caso a abertura falharia em todos os dispositivos.
-fn open_output() -> Result<MixerDeviceSink, rodio::DeviceSinkError> {
-    use rodio::cpal::traits::{DeviceTrait, HostTrait};
-    use rodio::cpal::{BufferSize, SupportedBufferSize};
+/// Fonte silenciosa e infinita no mixer: a cada bloco puxado pela thread de áudio, registra o
+/// instante. Se o dispositivo morrer (o cpal pausa o stream), o batimento para. Somar 0.0 às
+/// amostras não altera nenhuma delas (o modo bit-perfect continua exato).
+struct Heartbeat {
+    channels: ChannelCount,
+    rate: SampleRate,
+    beat: Arc<AtomicU64>,
+    epoch: Instant,
+    countdown: u32,
+}
 
-    let attempt = |buffer: Option<BufferSize>| -> Option<MixerDeviceSink> {
-        let device = rodio::cpal::default_host().default_output_device()?;
-        let range = device.default_output_config().ok().map(|c| *c.buffer_size());
-        let preferred = buffer.unwrap_or(match range {
-            Some(SupportedBufferSize::Range { min, max }) => BufferSize::Fixed(2048u32.clamp(min, max)),
-            _ => BufferSize::Default,
-        });
-        DeviceSinkBuilder::from_device(device).ok()?.with_buffer_size(preferred).open_stream().ok()
-    };
-    let attempt = || attempt(None).or_else(|| attempt(Some(BufferSize::Default)));
-    match attempt() {
-        Some(sink) => Ok(sink),
-        None => DeviceSinkBuilder::open_default_sink(),
+impl Heartbeat {
+    fn new(format: (ChannelCount, SampleRate), beat: Arc<AtomicU64>, epoch: Instant) -> Self {
+        Self { channels: format.0, rate: format.1, beat, epoch, countdown: 0 }
     }
+}
+
+impl Iterator for Heartbeat {
+    type Item = rodio::Sample;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        if self.countdown == 0 {
+            self.countdown = 2048;
+            // `max(1)`: 0 significa "nunca bateu".
+            self.beat.store((self.epoch.elapsed().as_millis() as u64).max(1), Ordering::Release);
+        }
+        self.countdown -= 1;
+        Some(0.0)
+    }
+}
+
+impl Source for Heartbeat {
+    fn current_span_len(&self) -> Option<usize> {
+        None
+    }
+
+    fn channels(&self) -> ChannelCount {
+        self.channels
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.rate
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        None
+    }
+}
+
+/// Taxa e canais que a fonte entrega.
+fn source_format<S: Source>(source: &S) -> (u32, u16) {
+    (source.sample_rate().get(), source.channels().get())
 }
 
 fn perceptual(v: f32) -> f32 {
     v * v
+}
+
+#[cfg(test)]
+mod tests {
+    use std::num::NonZero;
+    use std::sync::mpsc;
+
+    use super::*;
+
+    fn wav(name: &str, secs: f32) -> std::path::PathBuf {
+        let path = std::env::temp_dir().join(format!("aurora-unit-{}-{name}.wav", std::process::id()));
+        let (rate, n) = (44_100u32, (44_100.0 * secs) as u32);
+        let mut d = Vec::new();
+        d.extend_from_slice(b"RIFF");
+        d.extend_from_slice(&(36 + n * 2).to_le_bytes());
+        d.extend_from_slice(b"WAVEfmt ");
+        d.extend_from_slice(&16u32.to_le_bytes());
+        for v in [1u16, 1] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(&rate.to_le_bytes());
+        d.extend_from_slice(&(rate * 2).to_le_bytes());
+        for v in [2u16, 16] {
+            d.extend_from_slice(&v.to_le_bytes());
+        }
+        d.extend_from_slice(b"data");
+        d.extend_from_slice(&(n * 2).to_le_bytes());
+        d.resize(d.len() + n as usize * 2, 0);
+        std::fs::write(&path, d).unwrap();
+        path
+    }
+
+    /// Motor ligado a um mixer que ninguém consome — como o stream que o cpal pausa quando o
+    /// dispositivo some. Nenhuma operação pode bloquear a thread que chama.
+    fn run_with_dead_mixer(f: impl FnOnce(&mut AudioEngine) + Send + 'static) -> bool {
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mixer, _source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(44_100).unwrap());
+            let mut engine = AudioEngine::without_stream(None, false);
+            engine.stream_generation = 1;
+            engine.attach(mixer, (NonZero::new(2).unwrap(), NonZero::new(44_100).unwrap()));
+            engine.opened_at = Instant::now() - Duration::from_secs(2);
+            f(&mut engine);
+            let _ = tx.send(());
+        });
+        rx.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+
+    #[test]
+    fn rodio_clear_blocks_on_dead_mixer() {
+        // Documenta o comportamento do rodio que motivou `reset_deck`.
+        let (tx, rx) = mpsc::channel();
+        std::thread::spawn(move || {
+            let (mixer, _source) = rodio::mixer::mixer(NonZero::new(2).unwrap(), NonZero::new(44_100).unwrap());
+            let player = Player::connect_new(&mixer);
+            player.append(rodio::source::Zero::new(NonZero::new(2).unwrap(), NonZero::new(44_100).unwrap()));
+            player.clear();
+            let _ = tx.send(());
+        });
+        assert!(rx.recv_timeout(Duration::from_millis(300)).is_err());
+    }
+
+    #[test]
+    fn load_seek_stop_do_not_block_on_dead_stream() {
+        let a = wav("dead-a", 2.0);
+        let b = wav("dead-b", 2.0);
+        let finished = run_with_dead_mixer(move |e| {
+            assert!(!e.stream_alive());
+            e.load(&a, Duration::ZERO, false, None).unwrap();
+            e.load(&a, Duration::from_secs(1), false, None).unwrap();
+            e.seek(Duration::from_millis(1500));
+            e.queue_gapless(&b, None).unwrap();
+            e.crossfade_to(&b, 2.0, None).unwrap();
+            e.seek(Duration::from_millis(500));
+            e.load(&b, Duration::ZERO, true, None).unwrap();
+            e.stop();
+            assert!(!e.is_loaded());
+        });
+        assert!(finished, "uma operação do motor bloqueou com o stream parado");
+    }
+
+    #[test]
+    fn device_lost_flag_is_per_stream() {
+        let finished = run_with_dead_mixer(|e| {
+            e.opened_at = Instant::now();
+            assert!(e.stream_alive(), "recém-aberto, ainda sem batimento: tolerado");
+            // Aviso de um stream antigo (já substituído) é ignorado.
+            e.lost.store(e.stream_generation + 7, Ordering::Release);
+            assert!(!e.take_device_lost());
+            // O callback de erro do stream atual marca a perda: seek vira no-op e o app é avisado uma vez.
+            e.lost.store(e.stream_generation, Ordering::Release);
+            assert!(!e.stream_alive());
+            assert!(e.take_device_lost());
+            assert!(!e.take_device_lost());
+        });
+        assert!(finished);
+    }
+
+    #[test]
+    fn heartbeat_marks_stream_alive() {
+        let finished = run_with_dead_mixer(|e| {
+            let beat = e.heartbeat.clone();
+            let mut hb = Heartbeat::new((NonZero::new(2).unwrap(), NonZero::new(44_100).unwrap()), beat, e.epoch);
+            assert_eq!(hb.next(), Some(0.0));
+            assert!(e.stream_alive());
+        });
+        assert!(finished);
+    }
 }
