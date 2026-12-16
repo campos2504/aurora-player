@@ -7,6 +7,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::dsp::EQ_BANDS;
+use crate::fsutil;
 use crate::paths;
 use crate::queue::Repeat;
 
@@ -92,20 +93,33 @@ impl Default for PersistedState {
 pub const RECENT_LIMIT: usize = 200;
 
 impl PersistedState {
-    pub fn load() -> Self {
-        fs::read(paths::state_file()).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+    /// Carrega o estado. Se o arquivo existir mas estiver ilegível, ele é movido para
+    /// `state.json.corrupt-<unix>` (nunca sobrescrito em silêncio) e um aviso é devolvido.
+    pub fn load() -> (Self, Option<String>) {
+        let path = paths::state_file();
+        let Ok(data) = fs::read(&path) else { return (Self::default(), None) };
+        match serde_json::from_slice(&data) {
+            Ok(state) => (state, None),
+            Err(err) => {
+                log::error!("estado ilegível ({err}); usando padrões");
+                let saved = fsutil::quarantine(&path);
+                let msg = match saved {
+                    Some(p) => format!(
+                        "Suas preferências não puderam ser lidas; uma cópia foi guardada em {}",
+                        p.display()
+                    ),
+                    None => "Suas preferências não puderam ser lidas e foram redefinidas".to_string(),
+                };
+                (Self::default(), Some(msg))
+            }
+        }
     }
 
+    /// Serializa agora (cópia consistente) e grava em segundo plano.
     pub fn save(&self) {
         match serde_json::to_vec_pretty(self) {
-            Ok(json) => {
-                let path = paths::state_file();
-                let tmp = path.with_extension("tmp");
-                if fs::write(&tmp, json).is_ok() {
-                    let _ = fs::rename(tmp, path);
-                }
-            }
-            Err(err) => log::error!("falha ao salvar estado: {err}"),
+            Ok(json) => fsutil::save_latest(paths::state_file(), move || Some(json)),
+            Err(err) => log::error!("falha ao serializar estado: {err}"),
         }
     }
 

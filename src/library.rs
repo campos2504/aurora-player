@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 use lofty::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::fsutil;
 use crate::paths;
 
 /// Só formatos que o decodificador (symphonia) realmente toca. Opus, WavPack, APE e
@@ -238,16 +239,13 @@ impl Library {
         Self::save_tracks_cache(self.tracks.clone());
     }
 
-    /// Grava o cache a partir de uma cópia das faixas (para rodar em segundo plano).
+    /// Agenda a gravação do cache a partir de uma cópia das faixas. A serialização e a
+    /// escrita acontecem na thread de gravação; chame da thread da interface, na ordem
+    /// das mudanças, para que a versão mais nova sempre vença.
     pub fn save_tracks_cache(tracks: Vec<Track>) {
-        let cache = Cache { version: CACHE_VERSION, tracks };
-        if let Ok(json) = serde_json::to_vec(&cache) {
-            let path = paths::library_cache();
-            let tmp = path.with_extension("tmp");
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(tmp, path);
-            }
-        }
+        fsutil::save_latest(paths::library_cache(), move || {
+            serde_json::to_vec(&Cache { version: CACHE_VERSION, tracks }).ok()
+        });
     }
 }
 
