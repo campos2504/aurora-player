@@ -39,6 +39,10 @@ rustls = { version = "0.23", default-features = false, features = ["ring", "std"
 # Transmissão para Chromecast: descoberta mDNS e servidor HTTP da faixa (o TLS do CASTV2 usa o rustls acima).
 mdns-sd = "0.23"
 tiny_http = "0.12"
+# Scrobbling (ListenBrainz e Last.fm): assinatura MD5 do Last.fm e chaves no cofre do sistema
+# (Keychain, Credential Manager, Secret Service via zbus — sem libdbus).
+md-5 = "0.11"
+keyring = "4"
 
 # Integração com o sistema (teclas de mídia, "Now Playing", MPRIS, SMTC)
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

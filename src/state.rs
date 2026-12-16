@@ -48,6 +48,8 @@ pub struct PersistedState {
     pub dynamic_accent: bool,
     /// Buscar letras e capas que faltam na internet (LRCLIB, iTunes, MusicBrainz).
     pub online_metadata: bool,
+    /// ListenBrainz/Last.fm (os tokens ficam no cofre do sistema, não aqui).
+    pub scrobble: crate::scrobble::ScrobbleSettings,
     pub playlists: Vec<Playlist>,
     pub favorites: HashSet<PathBuf>,
     pub play_counts: HashMap<PathBuf, u32>,
@@ -75,6 +77,7 @@ impl Default for PersistedState {
             eq_preset: "Flat".into(),
             dynamic_accent: true,
             online_metadata: true,
+            scrobble: Default::default(),
             playlists: Vec::new(),
             favorites: HashSet::new(),
             play_counts: HashMap::new(),
