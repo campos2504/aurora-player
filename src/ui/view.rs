@@ -107,6 +107,22 @@ impl Render for Aurora {
                 this.persist();
                 cx.quit();
             }))
+            // Só com o foco na janela (não num campo de texto, que pode não tratar essas teclas).
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+                if this.focus.is_focused(window) {
+                    this.select_all(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.step_selection(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step_selection(1, false, cx)))
+            .on_action(cx.listener(|this, _: &ExtendPrev, _, cx| this.step_selection(-1, true, cx)))
+            .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.step_selection(1, true, cx)))
+            .on_action(cx.listener(|this, _: &PlaySelection, _, cx| this.play_selection(cx)))
+            .on_action(cx.listener(|this, _: &RemoveSelection, window, cx| {
+                if this.focus.is_focused(window) {
+                    this.remove_selection(cx)
+                }
+            }))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -194,11 +210,19 @@ impl Aurora {
         };
 
         let mut playlists = div().flex().flex_col().gap(px(2.0));
+        let drop_bg = theme.accent_alpha(0.22);
+        let drop_border = theme.accent_alpha(0.7);
         for (i, pl) in self.st.playlists.iter().enumerate() {
             let selected = page == Page::Playlist(i);
             playlists = playlists.child(
                 nav_item(("pl", i), Icon::Playlist, pl.name.clone().into(), Some(pl.tracks.len()), selected, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Playlist(i), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Playlist(i), cx)))
+                    // Soltar faixas arrastadas de qualquer lista adiciona-as a esta playlist.
+                    .drag_over::<DraggedTracks>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
+                    .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
+                        this.add_to_playlist(i, &d.tracks);
+                        cx.notify();
+                    })),
             );
         }
 

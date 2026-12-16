@@ -3,8 +3,8 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, ClickEvent, Context, FontWeight, MouseButton, MouseDownEvent, ScrollStrategy, SharedString, Window,
-    div, prelude::*, px, uniform_list,
+    AnyElement, ClickEvent, Context, Entity, FontWeight, MouseButton, MouseDownEvent, ScrollStrategy, SharedString,
+    StyleRefinement, Window, div, prelude::*, px, uniform_list,
 };
 
 use super::theme::Theme;
@@ -344,15 +344,19 @@ impl Aurora {
         let Some(&idx) = self.rows.get(row) else { return div().into_any_element() };
         let t = &self.library.tracks[idx];
         let playing_this = self.now.as_ref().is_some_and(|n| n.track == idx);
-        let selected = self.selected == Some(idx);
+        let selected = self.selection.contains(row);
         let fav = self.st.favorites.contains(&t.path);
         let plays = self.st.play_counts.get(&t.path).copied().unwrap_or(0);
         let is_playing = playing_this && self.is_playing();
         let hover = theme.glass_hover;
-        let origin = match self.page {
-            Page::Playlist(p) => MenuOrigin::Playlist { playlist: p, row },
-            _ => MenuOrigin::Library,
+        let accent = theme.accent;
+        let (source, playlist) = match self.page {
+            Page::Playlist(p) => (DragSource::Playlist(p), Some(p)),
+            _ => (DragSource::Library, None),
         };
+        // Reordenar só faz sentido na ordem natural da playlist, sem filtro de busca.
+        let reorder = playlist.filter(|_| self.sort.0 == SortKey::Natural && self.search.text.trim().is_empty());
+        let drag = self.drag_value(row, source);
         let number: AnyElement = if playing_this {
             self.mini_bars(&theme, is_playing).into_any_element()
         } else {
@@ -372,30 +376,43 @@ impl Aurora {
             .rounded(px(12.0))
             .cursor_pointer()
             .text_size(px(13.0))
-            .when(selected, |el| el.bg(theme.glass_active))
+            .relative()
             .when(playing_this && !selected, |el| el.bg(theme.accent_alpha(0.10)))
+            .when(selected, |el| el.bg(theme.glass_active).child(selection_mark(&theme)))
             .hover(move |s| s.bg(hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.selected = Some(idx);
                     if ev.click_count >= 2 {
+                        this.selection.select_only(row);
                         let rows = this.rows.clone();
                         this.play_list(rows, row, cx);
+                    } else {
+                        this.press_row(row, ev, cx);
                     }
                     cx.notify();
                 }),
             )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.release_row(row, ev, cx)))
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.selected = Some(idx);
-                    this.menu =
-                        Some(ContextMenu { position: ev.position, tracks: vec![idx], origin, show_playlists: false });
+                    this.open_row_menu(row, ev.position, cx);
                     cx.stop_propagation();
-                    cx.notify();
                 }),
             )
+            .on_drag(drag, drag_preview)
+            .when_some(reorder, |el, p| {
+                el.drag_over::<DraggedTracks>(move |s, d, _, _| {
+                    if d.source == source { drop_indicator(s, d.drops_below(row), accent) } else { s }
+                })
+                .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
+                    if d.source == source {
+                        this.move_in_playlist_to(p, &d.tracks, idx);
+                        cx.notify();
+                    }
+                }))
+            })
             .child(div().w(px(28.0)).flex().items_center().text_size(px(12.0)).child(number))
             .child(cover(t.cover.as_ref(), 40.0, 8.0, &theme))
             .child(
@@ -464,13 +481,42 @@ impl Aurora {
             )
             .child(icon_button(("more", idx), Icon::More, 15.0, theme.text_muted, &theme).size(px(32.0)).on_click(
                 cx.listener(move |this, ev: &ClickEvent, _, cx| {
-                    this.menu =
-                        Some(ContextMenu { position: ev.position(), tracks: vec![idx], origin, show_playlists: false });
+                    this.open_row_menu(row, ev.position(), cx);
                     cx.stop_propagation();
-                    cx.notify();
                 }),
             ))
             .into_any_element()
+    }
+
+    /// Botão esquerdo pressionado numa linha. Numa linha já selecionada sem modificadores
+    /// a seleção só se reduz ao soltar (`release_row`), para permitir arrastar o grupo.
+    fn press_row(&mut self, row: usize, ev: &MouseDownEvent, cx: &mut Context<Self>) {
+        let m = ev.modifiers;
+        if m.shift || m.secondary(cx) || !self.selection.contains(row) {
+            self.click_row(row, m, cx);
+        }
+    }
+
+    fn release_row(&mut self, row: usize, ev: &ClickEvent, cx: &mut Context<Self>) {
+        let m = ev.modifiers();
+        if ev.click_count() == 1 && !m.shift && !m.secondary(cx) && self.selection.len() > 1 {
+            self.selection.select_only(row);
+            cx.notify();
+        }
+    }
+
+    /// O que é arrastado a partir de uma linha: a seleção inteira, se a linha fizer parte dela.
+    fn drag_value(&self, row: usize, source: DragSource) -> DraggedTracks {
+        let (rows, tracks) = if self.selection.contains(row) {
+            self.selected_rows_tracks()
+        } else {
+            (vec![row], self.row_track(row).into_iter().collect())
+        };
+        let label = match tracks.as_slice() {
+            [one] => self.track(*one).map_or_else(String::new, |t| t.title.clone()),
+            _ => plural(tracks.len(), "faixa", "faixas"),
+        };
+        DraggedTracks { source, rows, tracks, label: label.into(), accent: self.accent }
     }
 
     /// Pequenas barras animadas indicando a faixa que está tocando.
@@ -628,6 +674,7 @@ impl Aurora {
     // ───────────────────────────── fila ─────────────────────────────
 
     fn render_queue(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        self.selection.retain_below(self.queue.items.len());
         let total: u64 = self.queue.items.iter().filter_map(|&i| self.track(i)).map(|t| t.duration_ms).sum();
         let header = div()
             .flex()
@@ -673,6 +720,7 @@ impl Aurora {
                     .child(pill_button("q-clear", Some(Icon::Trash), "Limpar próximas", false, theme).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.queue.clear_upcoming();
+                            this.selection.clear();
                             this.mark_dirty();
                             cx.notify()
                         }),
@@ -721,6 +769,9 @@ impl Aurora {
         let past = self.queue.pos.is_some_and(|p| row < p);
         let hover = theme.glass_hover;
         let last = self.queue.items.len() - 1;
+        let selected = self.selection.contains(row);
+        let accent = theme.accent;
+        let drag = self.drag_value(row, DragSource::Queue);
         div()
             .id(("qrow", row))
             .w_full()
@@ -733,31 +784,42 @@ impl Aurora {
             .cursor_pointer()
             .text_size(px(13.0))
             .when(current, |el| el.bg(theme.accent_alpha(0.12)).border_1().border_color(theme.accent_alpha(0.25)))
-            .when(past, |el| el.opacity(0.5))
+            .when(past && !selected, |el| el.opacity(0.5))
+            .relative()
+            .when(selected, |el| el.bg(theme.glass_active).child(selection_mark(&theme)))
             .hover(move |s| s.bg(hover))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    if ev.click_count >= 2
-                        && let Some(i) = this.queue.jump(row)
-                    {
-                        this.start_track(i, std::time::Duration::ZERO, false, cx);
+                    if ev.click_count >= 2 {
+                        this.selection.select_only(row);
+                        if let Some(i) = this.queue.jump(row) {
+                            this.start_track(i, std::time::Duration::ZERO, false, cx);
+                        }
+                    } else {
+                        this.press_row(row, ev, cx);
                     }
-                }),
-            )
-            .on_mouse_down(
-                MouseButton::Right,
-                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
-                    this.menu = Some(ContextMenu {
-                        position: ev.position,
-                        tracks: vec![idx],
-                        origin: MenuOrigin::Queue { row },
-                        show_playlists: false,
-                    });
-                    cx.stop_propagation();
                     cx.notify();
                 }),
             )
+            .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| this.release_row(row, ev, cx)))
+            .on_mouse_down(
+                MouseButton::Right,
+                cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                    this.open_row_menu(row, ev.position, cx);
+                    cx.stop_propagation();
+                }),
+            )
+            .on_drag(drag, drag_preview)
+            .drag_over::<DraggedTracks>(move |s, d, _, _| {
+                if d.source == DragSource::Queue { drop_indicator(s, d.drops_below(row), accent) } else { s }
+            })
+            .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
+                if d.source == DragSource::Queue {
+                    this.move_queue_rows(&d.rows, row);
+                    cx.notify();
+                }
+            }))
             .child(div().w(px(28.0)).text_size(px(12.0)).text_color(theme.text_faint).child(if current {
                 self.mini_bars(&theme, self.is_playing()).into_any_element()
             } else {
@@ -795,8 +857,7 @@ impl Aurora {
                 .size(px(30.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if row > 0 {
-                        this.queue.move_item(row, row - 1);
-                        this.mark_dirty();
+                        this.move_queue_rows(&[row], row - 1);
                     }
                     cx.stop_propagation();
                     cx.notify()
@@ -813,8 +874,7 @@ impl Aurora {
                 .size(px(30.0))
                 .on_click(cx.listener(move |this, _, _, cx| {
                     if row < last {
-                        this.queue.move_item(row, row + 1);
-                        this.mark_dirty();
+                        this.move_queue_rows(&[row], row + 1);
                     }
                     cx.stop_propagation();
                     cx.notify()
@@ -822,15 +882,7 @@ impl Aurora {
             )
             .child(icon_button(("q-rm", row), Icon::X, 14.0, theme.text_muted, &theme).size(px(30.0)).on_click(
                 cx.listener(move |this, _, _, cx| {
-                    let was_current = this.queue.pos == Some(row);
-                    this.queue.remove(row);
-                    if was_current {
-                        match this.queue.current() {
-                            Some(i) => this.start_track(i, std::time::Duration::ZERO, !this.is_playing(), cx),
-                            None => this.stop(cx),
-                        }
-                    }
-                    this.mark_dirty();
+                    this.remove_queue_rows(&[row], cx);
                     cx.stop_propagation();
                     cx.notify()
                 }),
@@ -994,6 +1046,10 @@ impl Aurora {
             (format!("{mod_key} L"), "Favoritar a atual"),
             (format!("{mod_key} 1 / 2 / 3"), "Biblioteca / Tocando agora / Fila"),
             (format!("{mod_key} O"), "Adicionar pasta"),
+            (format!("{mod_key} A"), "Selecionar todas as faixas da lista"),
+            ("↑ / ↓ · Shift".to_string(), "Mover / estender a seleção"),
+            ("Enter".to_string(), "Tocar a seleção"),
+            ("Delete".to_string(), "Remover a seleção da playlist ou da fila"),
             ("Esc".to_string(), "Voltar / fechar"),
         ];
         let mut keys = card("Atalhos de teclado");
@@ -1069,4 +1125,19 @@ pub fn switch(on: bool, theme: &Theme) -> impl IntoElement {
         .when(on, |el| el.justify_end().bg(theme.accent))
         .when(!on, |el| el.bg(theme.glass_active))
         .child(div().size(px(18.0)).rounded_full().bg(gpui::white()).shadow(super::widgets::soft_shadow()))
+}
+
+/// Barrinha de destaque à esquerda das linhas selecionadas.
+fn selection_mark(theme: &Theme) -> impl IntoElement {
+    div().absolute().left(px(3.0)).top(px(18.0)).bottom(px(18.0)).w(px(3.0)).rounded_full().bg(theme.accent)
+}
+
+/// Linha sob o cursor ao arrastar: mostra onde o bloco vai entrar (acima ou abaixo dela).
+fn drop_indicator(style: StyleRefinement, below: bool, accent: Hsla) -> StyleRefinement {
+    let style = style.bg(Hsla { a: 0.12, ..accent }).border_color(accent);
+    if below { style.border_b_2() } else { style.border_t_2() }
+}
+
+fn drag_preview(d: &DraggedTracks, offset: Point<Pixels>, _: &mut Window, cx: &mut App) -> Entity<DragPreview> {
+    cx.new(|_| DragPreview { label: d.label.clone(), accent: d.accent, offset })
 }

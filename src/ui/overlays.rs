@@ -37,6 +37,9 @@ impl Aurora {
             layers.push(self.backdrop("modal-backdrop", true, cx));
             layers.push(self.render_modal(theme, window, cx));
         }
+        if self.selection.len() > 1 && self.list_len().is_some() {
+            layers.push(self.render_selection_pill(theme, cx));
+        }
         if let Some((msg, at)) = &self.toast {
             let age = at.elapsed().as_secs_f32();
             let opacity = if age > 3.5 { ((4.0 - age) / 0.5).clamp(0.0, 1.0) } else { (age / 0.15).min(1.0) };
@@ -70,6 +73,42 @@ impl Aurora {
             );
         }
         layers
+    }
+
+    /// Contador flutuante da seleção múltipla, com botão para limpá-la.
+    fn render_selection_pill(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        use super::widgets::TipExt;
+        div()
+            .absolute()
+            .bottom(px(BAR_H + 20.0))
+            .right(px(24.0))
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .pl(px(14.0))
+            .pr(px(6.0))
+            .h(px(34.0))
+            .rounded_full()
+            .bg(theme.menu)
+            .border_1()
+            .border_color(theme.accent_alpha(0.45))
+            .shadow(soft_shadow())
+            .occlude()
+            .text_size(px(12.0))
+            .font_weight(FontWeight::SEMIBOLD)
+            .child(div().size(px(8.0)).rounded_full().bg(theme.accent))
+            .child(format!("{} selecionadas", self.selection.len()))
+            .child(
+                TipExt::tip(
+                    super::widgets::icon_button("sel-clear", Icon::X, 12.0, theme.text_muted, theme).size(px(24.0)),
+                    "Limpar seleção",
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.selection.clear();
+                    cx.notify()
+                })),
+            )
+            .into_any_element()
     }
 
     fn backdrop(&self, id: &'static str, dim: bool, cx: &mut Context<Self>) -> AnyElement {
@@ -354,14 +393,18 @@ impl Aurora {
     fn render_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(menu) = &self.menu else { return div().into_any_element() };
         let tracks = menu.tracks.clone();
+        let rows = menu.rows.clone();
         let origin = menu.origin;
         let position = menu.position;
         let show_playlists = menu.show_playlists;
         let first = tracks.first().copied().unwrap_or(0);
-        let fav = self.is_favorite(first);
-        let album = self.library.albums.iter().position(|a| a.tracks.contains(&first));
-        let artist = self.library.artists.iter().position(|a| a.tracks.contains(&first));
-        let path = self.track(first).map(|t| t.path.clone());
+        let single = tracks.len() == 1;
+        // Favoritar em lote: se todas já são favoritas, desfavorita todas.
+        let fav = !tracks.is_empty() && tracks.iter().all(|&t| self.is_favorite(t));
+        // Álbum, artista e pasta só fazem sentido para uma faixa.
+        let album = single.then(|| self.library.albums.iter().position(|a| a.tracks.contains(&first))).flatten();
+        let artist = single.then(|| self.library.artists.iter().position(|a| a.tracks.contains(&first))).flatten();
+        let path = single.then(|| self.track(first).map(|t| t.path.clone())).flatten();
 
         let mut body = div()
             .id("ctx-menu")
@@ -378,7 +421,29 @@ impl Aurora {
             .occlude()
             .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
 
-        if let Some(t) = self.track(first) {
+        if !single {
+            body = body.child(
+                div()
+                    .px(px(10.0))
+                    .pt(px(6.0))
+                    .pb(px(8.0))
+                    .mb(px(4.0))
+                    .border_b_1()
+                    .border_color(theme.border)
+                    .child(
+                        div()
+                            .truncate()
+                            .text_size(px(13.0))
+                            .font_weight(FontWeight::SEMIBOLD)
+                            .child(format!("{} faixas selecionadas", tracks.len())),
+                    )
+                    .child(div().truncate().text_size(px(11.0)).text_color(theme.text_muted).child(
+                        super::widgets::format_long(
+                            tracks.iter().filter_map(|&t| self.track(t)).map(|t| t.duration_ms).sum(),
+                        ),
+                    )),
+            );
+        } else if let Some(t) = self.track(first) {
             body = body.child(
                 div()
                     .px(px(10.0))
@@ -438,24 +503,30 @@ impl Aurora {
             };
             body = body
                 .child(menu_item("m-play", Some(Icon::Play), "Tocar".to_string(), false, theme).on_click(cx.listener(
-                    move |this, _, _, cx| {
-                        match origin {
-                            MenuOrigin::Queue { row } => {
-                                if let Some(i) = this.queue.jump(row) {
-                                    this.start_track(i, Duration::ZERO, false, cx);
+                    {
+                        let tracks = tracks.clone();
+                        let rows = rows.clone();
+                        move |this, _, _, cx| {
+                            match origin {
+                                // Várias faixas viram a nova fila.
+                                _ if tracks.len() > 1 => this.play_list(tracks.clone(), 0, cx),
+                                MenuOrigin::Queue => {
+                                    if let Some(i) = rows.first().and_then(|&row| this.queue.jump(row)) {
+                                        this.start_track(i, Duration::ZERO, false, cx);
+                                    }
+                                }
+                                _ => {
+                                    let rows = this.rows.clone();
+                                    let start = rows.iter().position(|&r| r == first).unwrap_or(0);
+                                    if rows.is_empty() {
+                                        this.play_list(vec![first], 0, cx)
+                                    } else {
+                                        this.play_list(rows, start, cx)
+                                    }
                                 }
                             }
-                            _ => {
-                                let rows = this.rows.clone();
-                                let start = rows.iter().position(|&r| r == first).unwrap_or(0);
-                                if rows.is_empty() {
-                                    this.play_list(vec![first], 0, cx)
-                                } else {
-                                    this.play_list(rows, start, cx)
-                                }
-                            }
+                            close(this, cx)
                         }
-                        close(this, cx)
                     },
                 )))
                 .child(
@@ -495,16 +566,25 @@ impl Aurora {
                     menu_item(
                         "m-fav",
                         Some(if fav { Icon::HeartFill } else { Icon::Heart }),
-                        if fav { "Remover dos favoritos" } else { "Favoritar" }.to_string(),
+                        match (fav, single) {
+                            (true, true) => "Remover dos favoritos",
+                            (false, true) => "Favoritar",
+                            (true, false) => "Remover todas dos favoritos",
+                            (false, false) => "Favoritar todas",
+                        }
+                        .to_string(),
                         false,
                         theme,
                     )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_favorite(first);
-                        close(this, cx)
+                    .on_click(cx.listener({
+                        let tracks = tracks.clone();
+                        move |this, _, _, cx| {
+                            this.toggle_favorites(&tracks);
+                            close(this, cx)
+                        }
                     })),
                 )
-                .child(separator(theme))
+                .when(single, |el| el.child(separator(theme)))
                 .when_some(album, |el, a| {
                     el.child(
                         menu_item("m-album", Some(Icon::Disc), "Ir para o álbum".to_string(), false, theme).on_click(
@@ -541,36 +621,48 @@ impl Aurora {
                 });
 
             match origin {
-                MenuOrigin::Playlist { playlist, .. } => {
-                    body = body
-                        .child(separator(theme))
-                        .child(
-                            menu_item("m-up", Some(Icon::ArrowUp), "Mover para cima".to_string(), false, theme)
-                                .on_click(cx.listener(move |this, _, _, cx| {
-                                    this.move_in_playlist(playlist, first, -1);
-                                    close(this, cx)
-                                })),
-                        )
-                        .child(
-                            menu_item("m-down", Some(Icon::ArrowDown), "Mover para baixo".to_string(), false, theme)
+                MenuOrigin::Playlist { playlist } => {
+                    body = body.child(separator(theme));
+                    if single {
+                        body = body
+                            .child(
+                                menu_item("m-up", Some(Icon::ArrowUp), "Mover para cima".to_string(), false, theme)
+                                    .on_click(cx.listener(move |this, _, _, cx| {
+                                        this.move_in_playlist(playlist, first, -1);
+                                        close(this, cx)
+                                    })),
+                            )
+                            .child(
+                                menu_item(
+                                    "m-down",
+                                    Some(Icon::ArrowDown),
+                                    "Mover para baixo".to_string(),
+                                    false,
+                                    theme,
+                                )
                                 .on_click(cx.listener(move |this, _, _, cx| {
                                     this.move_in_playlist(playlist, first, 1);
                                     close(this, cx)
                                 })),
-                        )
-                        .child(danger_item("m-rm-pl", "Remover da playlist", theme).on_click(cx.listener(
-                            move |this, _, _, cx| {
-                                this.remove_from_playlist(playlist, first);
-                                close(this, cx)
-                            },
-                        )));
-                }
-                MenuOrigin::Queue { row } => {
-                    body = body.child(separator(theme)).child(
-                        danger_item("m-rm-q", "Remover da fila", theme).on_click(cx.listener(move |this, _, _, cx| {
-                            this.queue.remove(row);
-                            this.mark_dirty();
+                            );
+                    }
+                    body = body.child(danger_item("m-rm-pl", "Remover da playlist", theme).on_click(cx.listener({
+                        let tracks = tracks.clone();
+                        move |this, _, _, cx| {
+                            this.remove_from_playlist_many(playlist, &tracks);
+                            this.selection.clear();
                             close(this, cx)
+                        }
+                    })));
+                }
+                MenuOrigin::Queue => {
+                    body = body.child(separator(theme)).child(
+                        danger_item("m-rm-q", "Remover da fila", theme).on_click(cx.listener({
+                            let rows = rows.clone();
+                            move |this, _, _, cx| {
+                                this.remove_queue_rows(&rows, cx);
+                                close(this, cx)
+                            }
                         })),
                     );
                 }

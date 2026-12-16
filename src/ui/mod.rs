@@ -1,10 +1,12 @@
 //! Interface: um único `Entity<Aurora>` guarda o estado do player e desenha tudo.
 
+mod dnd;
 mod input;
 mod now_playing;
 mod overlays;
 mod pages;
 mod player_bar;
+pub mod selection;
 pub mod theme;
 mod view;
 mod widgets;
@@ -27,7 +29,9 @@ use crate::lyrics::{self, Lyrics};
 use crate::media::{MediaCommand, SystemMedia};
 use crate::queue::Queue;
 use crate::state::{self, PersistedState, Playlist};
+pub use dnd::{DragPreview, DragSource, DraggedTracks};
 use input::{TextInput, key};
+pub use selection::Selection;
 use theme::{Theme, accent_from_rgb, lerp_hsla};
 use widgets::BoundsSlot;
 
@@ -55,6 +59,13 @@ actions!(
         AddFolder,
         Rescan,
         Quit,
+        SelectAll,
+        SelectPrev,
+        SelectNext,
+        ExtendPrev,
+        ExtendNext,
+        PlaySelection,
+        RemoveSelection,
     ]
 );
 
@@ -85,6 +96,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("secondary-shift-r"), Rescan, ctx),
         KeyBinding::new("escape", Back, ctx),
         KeyBinding::new("alt-left", Back, ctx),
+        KeyBinding::new(key("secondary-a"), SelectAll, ctx),
+        KeyBinding::new("up", SelectPrev, ctx),
+        KeyBinding::new("down", SelectNext, ctx),
+        KeyBinding::new("shift-up", ExtendPrev, ctx),
+        KeyBinding::new("shift-down", ExtendNext, ctx),
+        KeyBinding::new("enter", PlaySelection, ctx),
+        KeyBinding::new("delete", RemoveSelection, ctx),
+        KeyBinding::new("backspace", RemoveSelection, ctx),
         KeyBinding::new(key("secondary-q"), Quit, None),
         // Teclas de mídia físicas (quando o sistema as entrega à janela).
         KeyBinding::new("f8", PlayPause, ctx),
@@ -155,13 +174,16 @@ pub enum Popover {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuOrigin {
     Library,
-    Playlist { playlist: usize, row: usize },
-    Queue { row: usize },
+    Playlist { playlist: usize },
+    Queue,
 }
 
 pub struct ContextMenu {
     pub position: Point<Pixels>,
+    /// Faixas do menu, na ordem de exibição.
     pub tracks: Vec<usize>,
+    /// Linhas correspondentes (na lista da página ou na fila).
+    pub rows: Vec<usize>,
     pub origin: MenuOrigin,
     pub show_playlists: bool,
 }
@@ -208,8 +230,9 @@ pub struct Aurora {
     pub rows: Vec<usize>,
     pub grid: Vec<usize>,
     rows_key: Option<(Page, String, SortKey, bool, usize)>,
+    rows_view: Option<(Page, String, SortKey, bool)>,
     pub list_scroll: UniformListScrollHandle,
-    pub selected: Option<usize>,
+    pub selection: Selection,
 
     pub now: Option<NowPlaying>,
     pub scan: Option<Arc<ScanProgress>>,
@@ -287,8 +310,9 @@ impl Aurora {
             rows: Vec::new(),
             grid: Vec::new(),
             rows_key: None,
+            rows_view: None,
             list_scroll: UniformListScrollHandle::new(),
-            selected: None,
+            selection: Selection::default(),
             now: None,
             scan: None,
             drag: None,
@@ -388,7 +412,7 @@ impl Aurora {
             }
             self.page = page;
             self.list_scroll = UniformListScrollHandle::new();
-            self.selected = None;
+            self.selection.clear();
             self.menu = None;
         }
         cx.notify();
@@ -398,6 +422,8 @@ impl Aurora {
         if let Some(prev) = self.history.pop() {
             self.page = prev;
             self.list_scroll = UniformListScrollHandle::new();
+            self.selection.clear();
+            self.menu = None;
             cx.notify();
         }
     }
@@ -464,6 +490,16 @@ impl Aurora {
                 };
                 if asc { ord } else { ord.reverse() }
             });
+        }
+        // Mesma página, busca e ordem: a seleção acompanha as faixas; senão, é descartada.
+        let view = (self.page, self.search.text.clone(), self.sort.0, self.sort.1);
+        if self.rows_view.as_ref() != Some(&view) {
+            if self.page != Page::Queue {
+                self.selection.clear();
+            }
+            self.rows_view = Some(view);
+        } else if rows != self.rows {
+            self.selection.remap(&self.rows, &rows);
         }
         self.rows = rows;
 
@@ -720,6 +756,9 @@ impl Aurora {
 
     pub fn add_to_queue(&mut self, tracks: Vec<usize>, next: bool) {
         let n = tracks.len();
+        if self.page == Page::Queue {
+            self.selection.clear();
+        }
         if next {
             for t in tracks.into_iter().rev() {
                 self.queue.play_next(t);
@@ -733,6 +772,144 @@ impl Aurora {
             format!("{} adicionada(s) à fila", widgets::plural(n, "faixa", "faixas"))
         });
         self.mark_dirty();
+    }
+
+    /// Remove linhas da fila; se a faixa atual sair, passa para a seguinte.
+    pub fn remove_queue_rows(&mut self, rows: &[usize], cx: &mut Context<Self>) {
+        let was_current = self.queue.pos.is_some_and(|p| rows.contains(&p));
+        let playing = self.is_playing();
+        self.queue.remove_many(rows);
+        if was_current {
+            match self.queue.current() {
+                Some(i) => self.start_track(i, Duration::ZERO, !playing, cx),
+                None => self.stop(cx),
+            }
+        }
+        if self.page == Page::Queue {
+            self.selection.clear();
+        }
+        self.mark_dirty();
+    }
+
+    /// Arrastar e soltar na fila.
+    pub fn move_queue_rows(&mut self, rows: &[usize], to: usize) {
+        let moved = self.queue.move_items(rows, to);
+        if self.page == Page::Queue {
+            self.selection.set(moved);
+        }
+        self.mark_dirty();
+    }
+
+    // ───────────────────────────── seleção ─────────────────────────────
+
+    /// Quantidade de linhas da lista selecionável da página atual.
+    pub fn list_len(&self) -> Option<usize> {
+        match self.page {
+            Page::Queue => Some(self.queue.items.len()),
+            p if p.is_track_list() => Some(self.rows.len()),
+            _ => None,
+        }
+    }
+
+    /// Faixa exibida numa linha da lista atual.
+    pub fn row_track(&self, row: usize) -> Option<usize> {
+        match self.page {
+            Page::Queue => self.queue.items.get(row).copied(),
+            _ => self.rows.get(row).copied(),
+        }
+    }
+
+    /// Linhas e faixas selecionadas, na ordem de exibição.
+    pub fn selected_rows_tracks(&self) -> (Vec<usize>, Vec<usize>) {
+        self.selection.rows().into_iter().filter_map(|r| self.row_track(r).map(|t| (r, t))).unzip()
+    }
+
+    /// Clique numa linha: simples, ⌘/Ctrl (alterna) ou Shift (intervalo).
+    pub fn click_row(&mut self, row: usize, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        if modifiers.shift {
+            self.selection.extend_to(row);
+        } else if modifiers.secondary(cx) {
+            self.selection.toggle(row);
+        } else {
+            self.selection.select_only(row);
+        }
+        cx.notify();
+    }
+
+    /// Abre o menu de contexto para a seleção (ou só para a linha, se ela não estiver selecionada).
+    pub fn open_row_menu(&mut self, row: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.selection.contains(row) {
+            self.selection.select_only(row);
+        }
+        let (rows, tracks) = self.selected_rows_tracks();
+        let origin = match self.page {
+            Page::Playlist(playlist) => MenuOrigin::Playlist { playlist },
+            Page::Queue => MenuOrigin::Queue,
+            _ => MenuOrigin::Library,
+        };
+        self.menu = Some(ContextMenu { position, tracks, rows, origin, show_playlists: false });
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(len) = self.list_len() {
+            self.selection.select_all(len);
+            cx.notify();
+        }
+    }
+
+    pub fn step_selection(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        let Some(len) = self.list_len() else { return };
+        if let Some(row) = self.selection.step(delta, extend, len) {
+            self.list_scroll.scroll_to_item(row, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    /// Enter: uma linha toca a lista a partir dela; várias viram a nova fila.
+    pub fn play_selection(&mut self, cx: &mut Context<Self>) {
+        let (rows, tracks) = self.selected_rows_tracks();
+        match (self.page, rows.as_slice()) {
+            (_, []) => {}
+            (Page::Queue, [row, ..]) => {
+                if let Some(i) = self.queue.jump(*row) {
+                    self.start_track(i, Duration::ZERO, false, cx);
+                }
+            }
+            (_, [row]) => {
+                let all = self.rows.clone();
+                self.play_list(all, *row, cx);
+            }
+            _ => self.play_list(tracks, 0, cx),
+        }
+        cx.notify();
+    }
+
+    /// Delete/Backspace: remove a seleção da playlist ou da fila aberta.
+    pub fn remove_selection(&mut self, cx: &mut Context<Self>) {
+        let (rows, tracks) = self.selected_rows_tracks();
+        if rows.is_empty() {
+            return;
+        }
+        match self.page {
+            Page::Queue => self.remove_queue_rows(&rows, cx),
+            Page::Playlist(p) => {
+                self.remove_from_playlist_many(p, &tracks);
+                self.selection.clear();
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Favorita todas; se todas já forem favoritas, desfavorita todas.
+    pub fn toggle_favorites(&mut self, tracks: &[usize]) {
+        let all = !tracks.is_empty() && tracks.iter().all(|&t| self.is_favorite(t));
+        for &t in tracks {
+            if self.is_favorite(t) == all {
+                self.toggle_favorite(t);
+            }
+        }
     }
 
     // ───────────────────────────── playlists ─────────────────────────────
@@ -773,6 +950,34 @@ impl Aurora {
         let Some(path) = self.track(track).map(|t| t.path.clone()) else { return };
         if let Some(pl) = self.st.playlists.get_mut(playlist) {
             pl.tracks.retain(|p| *p != path);
+            self.invalidate_rows();
+            self.mark_dirty();
+        }
+    }
+
+    pub fn remove_from_playlist_many(&mut self, playlist: usize, tracks: &[usize]) {
+        let paths: Vec<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        if let Some(pl) = self.st.playlists.get_mut(playlist) {
+            let before = pl.tracks.len();
+            pl.tracks.retain(|p| !paths.contains(p));
+            let removed = before - pl.tracks.len();
+            let msg = format!("{} removida(s) de “{}”", widgets::plural(removed, "faixa", "faixas"), pl.name);
+            self.notify_toast(msg);
+            self.invalidate_rows();
+            self.mark_dirty();
+        }
+    }
+
+    /// Arrastar e soltar numa playlist: `tracks` vão para a posição da faixa `target`.
+    pub fn move_in_playlist_to(&mut self, playlist: usize, tracks: &[usize], target: usize) {
+        let paths: Vec<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        let Some(target) = self.track(target).map(|t| t.path.clone()) else { return };
+        if let Some(pl) = self.st.playlists.get_mut(playlist)
+            && let Some(to) = pl.tracks.iter().position(|p| *p == target)
+        {
+            let indices: Vec<usize> =
+                pl.tracks.iter().enumerate().filter(|(_, p)| paths.contains(p)).map(|(i, _)| i).collect();
+            crate::queue::move_indices(&mut pl.tracks, &indices, to);
             self.invalidate_rows();
             self.mark_dirty();
         }
@@ -969,7 +1174,7 @@ impl Aurora {
                 self.queue.restore(restored, self.st.last_index);
             }
         }
-        self.selected = self.selected.and_then(map);
+        self.selection.clear();
         let now = self.now.take().and_then(|n| map(n.track).map(|t| NowPlaying { track: t, counted: n.counted }));
         self.now = now;
         // Páginas de álbum/artista/gênero apontam para índices que mudaram.
