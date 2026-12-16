@@ -7,6 +7,9 @@
   <key>CFBundleIdentifier</key><string>dev.aurora.player</string>
   <key>CFBundleExecutable</key><string>aurora-player</string>
   <key>CFBundlePackageType</key><string>APPL</string>
+  <key>CFBundleIconFile</key><string>Aurora</string>
+  <key>CFBundleInfoDictionaryVersion</key><string>6.0</string>
+  <key>NSHumanReadableCopyright</key><string>MIT License</string>
   <key>CFBundleShortVersionString</key><string>__VERSION__</string>
   <key>CFBundleVersion</key><string>__VERSION__</string>
   <key>LSMinimumSystemVersion</key><string>11.0</string>
