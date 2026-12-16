@@ -10,6 +10,17 @@ use crate::dsp::EQ_BANDS;
 use crate::paths;
 use crate::queue::Repeat;
 
+/// Como igualar o volume entre faixas.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub enum Normalization {
+    Off,
+    /// Cada faixa no mesmo volume (bom para aleatório e playlists).
+    #[default]
+    Track,
+    /// Mantém a dinâmica entre faixas de um álbum.
+    Album,
+}
+
 #[derive(Clone, Debug, Serialize, Deserialize)]
 pub struct Playlist {
     pub name: String,
@@ -25,7 +36,11 @@ pub struct PersistedState {
     pub shuffle: bool,
     pub repeat: Repeat,
     pub speed: f32,
-    pub replay_gain: bool,
+    pub normalization: Normalization,
+    /// Duração do crossfade em segundos (0 = gapless puro).
+    pub crossfade_secs: f32,
+    /// Faixas seguidas do mesmo álbum tocam sem crossfade (preserva álbuns contínuos).
+    pub crossfade_skip_album: bool,
     pub eq_enabled: bool,
     pub eq_gains: [f32; EQ_BANDS],
     pub eq_preamp: f32,
@@ -49,7 +64,9 @@ impl Default for PersistedState {
             shuffle: false,
             repeat: Repeat::Off,
             speed: 1.0,
-            replay_gain: true,
+            normalization: Normalization::Track,
+            crossfade_secs: 0.0,
+            crossfade_skip_album: true,
             eq_enabled: false,
             eq_gains: [0.0; EQ_BANDS],
             eq_preamp: 0.0,

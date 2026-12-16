@@ -4,6 +4,7 @@ pub mod assets;
 pub mod audio;
 pub mod dsp;
 pub mod library;
+pub mod loudness;
 pub mod lyrics;
 pub mod media;
 pub mod paths;

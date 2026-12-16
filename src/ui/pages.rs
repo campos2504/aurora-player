@@ -970,19 +970,70 @@ impl Aurora {
                 .child(switch(on, theme))
         };
 
+        let cf_options: [(f32, &str); 6] =
+            [(0.0, "Desligado"), (2.0, "2 s"), (4.0, "4 s"), (6.0, "6 s"), (8.0, "8 s"), (12.0, "12 s")];
+        let cf_now = self.st.crossfade_secs;
+        let crossfade = setting_row(
+            "Crossfade",
+            "Funde o fim de uma faixa com o começo da próxima. Desligado = sem pausa entre faixas (gapless).",
+            theme,
+        )
+        .child(segmented(
+            "seg-cf",
+            cf_options.iter().map(|(v, l)| (*l, (cf_now - v).abs() < 0.01)).collect(),
+            theme,
+            cx,
+            move |a, i| a.st.crossfade_secs = cf_options[i].0,
+        ));
+
+        let norm_now = self.st.normalization;
+        let norm_options = [
+            (Normalization::Off, "Desligada"),
+            (Normalization::Track, "Por faixa"),
+            (Normalization::Album, "Por álbum"),
+        ];
+        let normalization = setting_row(
+            "Normalização de volume",
+            "Iguala o volume entre músicas (ReplayGain ou medição EBU R128 própria). Vale a partir da próxima faixa.",
+            theme,
+        )
+        .child(segmented(
+            "seg-norm",
+            norm_options.iter().map(|(v, l)| (*l, *v == norm_now)).collect(),
+            theme,
+            cx,
+            move |a, i| a.st.normalization = norm_options[i].0,
+        ));
+
+        let measured = self.library.tracks.iter().filter(|t| t.analyzed).count();
+        let total = self.library.tracks.len();
+        let analysis_label = match self.analysis {
+            Some((done, of)) => format!("Medindo volume das faixas… {done} de {of}"),
+            None if total == 0 => "Nenhuma faixa na biblioteca.".to_string(),
+            None => format!("{measured} de {total} faixas medidas."),
+        };
+
         let playback = card("Reprodução")
+            .child(crossfade)
             .child(toggle_row(
-                "set-rg",
-                "ReplayGain",
-                "Normaliza o volume entre faixas usando as tags ReplayGain.",
-                self.st.replay_gain,
+                "set-cf-album",
+                "Sem crossfade dentro do mesmo álbum",
+                "Álbuns ao vivo e contínuos tocam emendados, como foram gravados.",
+                self.st.crossfade_skip_album,
                 cx,
-                |a| {
-                    a.st.replay_gain = !a.st.replay_gain;
-                    let gain = if a.st.replay_gain { a.current_track().and_then(|t| t.replay_gain_db) } else { None };
-                    a.engine.params.set_track_gain_db(gain);
-                },
+                |a| a.st.crossfade_skip_album = !a.st.crossfade_skip_album,
             ))
+            .child(normalization)
+            .child(
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .text_size(px(12.0))
+                    .text_color(theme.text_muted)
+                    .child(icon(Icon::Gauge, 13.0, theme.text_muted))
+                    .child(analysis_label),
+            )
             .child(toggle_row(
                 "set-accent",
                 "Cores dinâmicas",
@@ -1112,6 +1163,49 @@ impl Aurora {
             )))
             .into_any_element()
     }
+}
+
+fn setting_row(label: &'static str, hint: &'static str, theme: &Theme) -> gpui::Div {
+    div().flex().flex_col().gap(px(8.0)).child(
+        div()
+            .child(div().text_size(px(13.0)).child(label))
+            .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(hint)),
+    )
+}
+
+/// Botões lado a lado com uma opção ativa.
+fn segmented(
+    id: &'static str,
+    options: Vec<(&'static str, bool)>,
+    theme: &Theme,
+    cx: &mut Context<Aurora>,
+    on_select: impl Fn(&mut Aurora, usize) + Clone + 'static,
+) -> impl IntoElement {
+    let mut row = div().flex().flex_wrap().gap(px(4.0)).p(px(3.0)).rounded(px(10.0)).bg(theme.glass_strong);
+    for (i, (label, active)) in options.into_iter().enumerate() {
+        let on_select = on_select.clone();
+        let hover = theme.glass_active;
+        row = row.child(
+            div()
+                .id((id, i))
+                .px(px(12.0))
+                .py(px(5.0))
+                .rounded(px(8.0))
+                .cursor_pointer()
+                .text_size(px(12.0))
+                .when(active, |el| {
+                    el.bg(theme.accent).text_color(gpui::hsla(0.0, 0.0, 0.06, 1.0)).font_weight(FontWeight::SEMIBOLD)
+                })
+                .when(!active, |el| el.text_color(theme.text_muted).hover(move |s| s.bg(hover)))
+                .child(label)
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    on_select(this, i);
+                    this.mark_dirty();
+                    cx.notify()
+                })),
+        );
+    }
+    row
 }
 
 pub fn switch(on: bool, theme: &Theme) -> impl IntoElement {

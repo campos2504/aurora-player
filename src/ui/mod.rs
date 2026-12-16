@@ -22,13 +22,14 @@ use gpui::{
     Subscription, Task, UniformListScrollHandle, Window, actions,
 };
 
-use crate::audio::AudioEngine;
+use crate::audio::{AudioEngine, EngineEvent};
+use crate::loudness;
 use crate::dsp::{EQ_BANDS, EQ_PRESETS, Spectrum};
 use crate::library::{self, Library, ScanProgress, Track, fold};
 use crate::lyrics::{self, Lyrics};
 use crate::media::{MediaCommand, SystemMedia};
 use crate::queue::Queue;
-use crate::state::{self, PersistedState, Playlist};
+use crate::state::{self, Normalization, PersistedState, Playlist};
 pub use dnd::{DragPreview, DragSource, DraggedTracks};
 use input::{InputStyle, TextInput, key};
 pub use selection::Selection;
@@ -213,6 +214,15 @@ pub enum SleepTimer {
     EndOfTrack,
 }
 
+/// O que já foi preparado para a troca de faixa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transition {
+    /// Próxima faixa enfileirada no mesmo deck.
+    Gapless(usize),
+    /// Não deu para preparar; a troca acontece normalmente no fim.
+    Failed,
+}
+
 pub struct NowPlaying {
     pub track: usize,
     pub counted: bool,
@@ -264,6 +274,10 @@ pub struct Aurora {
     dirty: bool,
     last_save: Instant,
     failures: usize,
+    pub transition: Option<Transition>,
+    /// Progresso da medição de loudness em segundo plano (feitas, total).
+    pub analysis: Option<(usize, usize)>,
+    analysis_generation: u64,
     _tick: Task<()>,
 }
 
@@ -349,6 +363,9 @@ impl Aurora {
             dirty: false,
             last_save: Instant::now(),
             failures: 0,
+            transition: None,
+            analysis: None,
+            analysis_generation: 0,
             st,
             _tick: tick,
         };
@@ -372,6 +389,7 @@ impl Aurora {
         if !app.st.folders.is_empty() {
             app.start_scan(cx);
         }
+        app.start_analysis(cx);
         app
     }
 
@@ -580,31 +598,11 @@ impl Aurora {
 
     pub fn start_track(&mut self, idx: usize, start: Duration, paused: bool, cx: &mut Context<Self>) {
         let Some(track) = self.library.tracks.get(idx).cloned() else { return };
-        self.engine.params.set_track_gain_db(if self.st.replay_gain { track.replay_gain_db } else { None });
-        match self.engine.load(&track.path, start, paused) {
+        self.transition = None;
+        match self.engine.load(&track.path, start, paused, self.gain_for(idx)) {
             Ok(()) => {
                 self.failures = 0;
-                self.now = Some(NowPlaying { track: idx, counted: false });
-                if self.st.dynamic_accent {
-                    self.target_accent = accent_from_rgb(track.accent);
-                }
-                if !paused {
-                    self.st.push_recent(&track.path);
-                }
-                self.last_lyric_line = None;
-                self.load_lyrics(track.path.clone(), cx);
-                if let Some(media) = &mut self.media {
-                    media.set_metadata(
-                        &track.title,
-                        track.display_artist(),
-                        track.display_album(),
-                        track.cover.as_deref(),
-                        Duration::from_millis(track.duration_ms),
-                    );
-                    media.set_playback(Some(!paused), start);
-                }
-                self.invalidate_rows();
-                self.mark_dirty();
+                self.became_current(idx, start, !paused, cx);
             }
             Err(err) => {
                 log::error!("{err:#}");
@@ -619,6 +617,126 @@ impl Aurora {
             }
         }
         cx.notify();
+    }
+
+    /// Atualiza tudo o que depende da faixa atual (UI, letra, mídia do sistema, histórico).
+    fn became_current(&mut self, idx: usize, start: Duration, playing: bool, cx: &mut Context<Self>) {
+        let Some(track) = self.library.tracks.get(idx).cloned() else { return };
+        self.now = Some(NowPlaying { track: idx, counted: false });
+        if self.st.dynamic_accent {
+            self.target_accent = accent_from_rgb(track.accent);
+        }
+        if playing {
+            self.st.push_recent(&track.path);
+        }
+        self.last_lyric_line = None;
+        self.load_lyrics(track.path.clone(), cx);
+        if let Some(media) = &mut self.media {
+            media.set_metadata(
+                &track.title,
+                track.display_artist(),
+                track.display_album(),
+                track.cover.as_deref(),
+                Duration::from_millis(track.duration_ms),
+            );
+            media.set_playback(Some(playing), start);
+        }
+        self.invalidate_rows();
+        self.mark_dirty();
+        cx.notify();
+    }
+
+    /// Ganho de normalização (dB) para a faixa, conforme o modo escolhido.
+    /// Prefere tags ReplayGain; sem elas, usa a loudness medida pelo Aurora.
+    pub fn gain_for(&self, idx: usize) -> Option<f32> {
+        let t = self.library.tracks.get(idx)?;
+        match self.st.normalization {
+            Normalization::Off => None,
+            Normalization::Track => {
+                t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak)))
+            }
+            Normalization::Album => t.replay_gain_album_db.or_else(|| self.album_gain(idx)).or_else(|| {
+                t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak)))
+            }),
+        }
+    }
+
+    fn album_gain(&self, idx: usize) -> Option<f32> {
+        let key = self.library.tracks.get(idx)?.album_key();
+        let album = self.library.albums.iter().find(|a| a.tracks.contains(&idx))?;
+        let members = album.tracks.iter().map(|&i| &self.library.tracks[i]).filter(|t| t.album_key() == key);
+        let measured: Vec<(f32, u64, Option<f32>)> =
+            members.filter_map(|t| t.loudness_lufs.map(|l| (l, t.duration_ms, t.peak))).collect();
+        if measured.len() < album.tracks.len() {
+            return None;
+        }
+        let lufs = loudness::album_lufs(measured.iter().map(|&(l, d, _)| (l, d)))?;
+        let peak = measured.iter().filter_map(|m| m.2).fold(None, |acc: Option<f32>, p| Some(acc.map_or(p, |a| a.max(p))));
+        Some(loudness::gain_for(lufs, peak))
+    }
+
+    /// Prepara a transição para a próxima faixa perto do fim da atual:
+    /// crossfade (outro deck) ou gapless (fila do mesmo deck).
+    fn plan_transition(&mut self, cx: &mut Context<Self>) {
+        if self.transition.is_some() || self.sleep == Some(SleepTimer::EndOfTrack) {
+            return;
+        }
+        let Some(now) = self.now.as_ref().map(|n| n.track) else { return };
+        let duration = self.library.tracks.get(now).map_or(0, |t| t.duration_ms);
+        if duration == 0 {
+            return;
+        }
+        let remaining = duration.saturating_sub(self.position_ms());
+        let mut peek = self.queue.clone();
+        let Some(next) = peek.next(false) else { return };
+        let Some(next_track) = self.library.tracks.get(next) else { return };
+        let same_album = self.library.tracks[now].album_key() == next_track.album_key() && !next_track.album.is_empty();
+        let cf = self.st.crossfade_secs;
+        let use_crossfade = cf > 0.0
+            && !(self.st.crossfade_skip_album && same_album)
+            && next != now
+            && duration as f32 > cf * 2500.0
+            && next_track.duration_ms as f32 > cf * 2500.0;
+
+        if use_crossfade {
+            if remaining as f32 > cf * 1000.0 {
+                return;
+            }
+            let path = next_track.path.clone();
+            match self.engine.crossfade_to(&path, cf, self.gain_for(next)) {
+                Ok(()) => {
+                    self.queue = peek;
+                    self.became_current(next, Duration::ZERO, true, cx);
+                    // A faixa nova já está tocando; nada pendente.
+                    self.transition = None;
+                }
+                Err(err) => {
+                    log::warn!("crossfade falhou: {err:#}");
+                    self.transition = Some(Transition::Failed);
+                }
+            }
+        } else if remaining < 6_000 {
+            let path = next_track.path.clone();
+            match self.engine.queue_gapless(&path, self.gain_for(next)) {
+                Ok(()) => self.transition = Some(Transition::Gapless(next)),
+                Err(err) => {
+                    log::warn!("não foi possível pré-carregar a próxima faixa: {err:#}");
+                    self.transition = Some(Transition::Failed);
+                }
+            }
+        }
+    }
+
+    /// A faixa pré-carregada começou a tocar (sem pausa).
+    fn on_gapless_advance(&mut self, cx: &mut Context<Self>) {
+        let Some(Transition::Gapless(idx)) = self.transition.take() else { return };
+        self.queue.next(false);
+        if self.queue.current() != Some(idx)
+            && let Some(p) = self.queue.items.iter().position(|&i| i == idx)
+        {
+            self.queue.pos = Some(p);
+        }
+        self.became_current(idx, Duration::ZERO, true, cx);
     }
 
     fn load_lyrics(&mut self, path: PathBuf, cx: &mut Context<Self>) {
@@ -1205,6 +1323,7 @@ impl Aurora {
         let n = lib.tracks.len();
         self.library = lib;
         self.invalidate_rows();
+        self.start_analysis(cx);
         self.notify_toast(format!("Biblioteca atualizada · {}", widgets::plural(n, "faixa", "faixas")));
 
         if self.now.is_none()
@@ -1215,6 +1334,87 @@ impl Aurora {
             self.start_track(idx, pos, true, cx);
         }
         cx.notify();
+    }
+
+    // ───────────────────────────── loudness ─────────────────────────────
+
+    /// Mede, em segundo plano e aos poucos, a loudness das faixas sem tag ReplayGain.
+    pub fn start_analysis(&mut self, cx: &mut Context<Self>) {
+        self.analysis_generation += 1;
+        let generation = self.analysis_generation;
+        let mut pending = Vec::new();
+        for t in &mut self.library.tracks {
+            if t.analyzed {
+                continue;
+            }
+            if t.replay_gain_db.is_some() {
+                t.analyzed = true;
+            } else {
+                pending.push(t.path.clone());
+            }
+        }
+        if pending.is_empty() {
+            self.analysis = None;
+            return;
+        }
+        let total = pending.len();
+        self.analysis = Some((0, total));
+        cx.spawn(async move |this, cx| {
+            let mut done = 0;
+            for chunk in pending.chunks(4) {
+                // Uma tarefa por faixa: as quatro são medidas em paralelo.
+                let tasks: Vec<_> = chunk
+                    .iter()
+                    .cloned()
+                    .map(|p| {
+                        cx.background_executor().spawn(async move {
+                            let m = loudness::analyze(&p);
+                            (p, m)
+                        })
+                    })
+                    .collect();
+                let mut results = Vec::with_capacity(tasks.len());
+                for task in tasks {
+                    results.push(task.await);
+                }
+                done += results.len();
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        if app.analysis_generation != generation {
+                            return false;
+                        }
+                        for (path, m) in results {
+                            if let Some(&i) = app.library.by_path.get(&path) {
+                                let t = &mut app.library.tracks[i];
+                                t.analyzed = true;
+                                if let Some(m) = m {
+                                    t.loudness_lufs = Some(m.lufs);
+                                    t.peak = Some(m.peak);
+                                }
+                            }
+                        }
+                        app.analysis = Some((done, total));
+                        if done % 40 < 4 {
+                            let tracks = app.library.tracks.clone();
+                            cx.background_executor().spawn(async move { library::save_tracks_cache(tracks) }).detach();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                if app.analysis_generation == generation {
+                    app.analysis = None;
+                    let tracks = app.library.tracks.clone();
+                    cx.background_executor().spawn(async move { library::save_tracks_cache(tracks) }).detach();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // ───────────────────────────── equalizador ─────────────────────────────
@@ -1264,9 +1464,20 @@ impl Aurora {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
 
-        if self.engine.take_finished() {
-            self.on_track_end(cx);
-            changed = true;
+        match self.engine.poll() {
+            Some(EngineEvent::Advanced) => {
+                self.on_gapless_advance(cx);
+                changed = true;
+            }
+            Some(EngineEvent::Ended) => {
+                self.transition = None;
+                self.on_track_end(cx);
+                changed = true;
+            }
+            None => {}
+        }
+        if self.is_playing() {
+            self.plan_transition(cx);
         }
 
         let commands = self.media.as_ref().map(|m| m.poll()).unwrap_or_default();
