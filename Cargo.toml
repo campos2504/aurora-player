@@ -4,6 +4,10 @@ version = "0.1.0"
 edition = "2024"
 description = "Aurora — player de música universal, moderno e glassy, feito em Rust + GPUI"
 license = "MIT"
+authors = ["Pedro Miranda <72346922+campos2504@users.noreply.github.com>"]
+homepage = "https://github.com/campos2504/aurora-player"
+repository = "https://github.com/campos2504/aurora-player"
+readme = "README.md"
 default-run = "aurora-player"
 
 [[bin]]
@@ -56,6 +60,48 @@ souvlaki = { version = "0.9", default-features = false, features = ["use_zbus"] 
 [target.'cfg(target_os = "windows")'.dependencies]
 raw-window-handle = "0.6"
 
+
+[build-dependencies]
+# Ícone e versão no .exe do Windows (ver build.rs); o gpui já embute o manifesto.
+embed-resource = "3"
+
+# Pacote .deb (cargo deb). "$auto" vem do dpkg-shlibdeps (ALSA, xcb, xkbcommon); Vulkan e
+# Wayland são abertos em tempo de execução (dlopen), por isso entram à mão.
+[package.metadata.deb]
+name = "aurora-player"
+maintainer = "Pedro Miranda <72346922+campos2504@users.noreply.github.com>"
+copyright = "Pedro Miranda"
+license-file = ["LICENSE", "0"]
+extended-description = """\
+Universal music player with a modern, glassy, GPU-rendered interface. Gapless playback and \
+crossfade, 10-band equalizer, loudness normalization, synced lyrics, spectrum visualizer, \
+playlists, Chromecast and system media keys (MPRIS)."""
+section = "sound"
+priority = "optional"
+depends = "$auto, libvulkan1, libwayland-client0"
+recommends = "mesa-vulkan-drivers | vulkan-icd"
+assets = [
+    ["target/release/aurora-player", "usr/bin/", "755"],
+    ["packaging/linux/aurora-player.desktop", "usr/share/applications/", "644"],
+    ["packaging/linux/icons/hicolor/**/*", "usr/share/icons/hicolor/", "644"],
+    ["LICENSE", "usr/share/doc/aurora-player/", "644"],
+]
+
+# Pacote .rpm (cargo generate-rpm). As dependências de bibliotecas ligadas vêm do auto-req;
+# as abertas com dlopen são declaradas pelo soname (funciona no Fedora e no openSUSE).
+[package.metadata.generate-rpm]
+name = "aurora-player"
+summary = "Universal, modern and glassy music player"
+assets = [
+    { source = "target/release/aurora-player", dest = "/usr/bin/aurora-player", mode = "755" },
+    { source = "packaging/linux/aurora-player.desktop", dest = "/usr/share/applications/aurora-player.desktop", mode = "644" },
+    { source = "packaging/linux/icons/hicolor/*/apps/aurora-player.*", dest = "/usr/share/icons/hicolor/", mode = "644" },
+    { source = "LICENSE", dest = "/usr/share/licenses/aurora-player/LICENSE", mode = "644", doc = true },
+]
+
+[package.metadata.generate-rpm.requires]
+"libvulkan.so.1()(64bit)" = "*"
+"libwayland-client.so.0()(64bit)" = "*"
 
 [profile.release]
 lto = "thin"

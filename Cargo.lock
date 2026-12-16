@@ -525,6 +525,7 @@ dependencies = [
  "anyhow",
  "dirs",
  "ebur128",
+ "embed-resource",
  "gpui",
  "gpui_platform",
  "image",
