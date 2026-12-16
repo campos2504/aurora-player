@@ -1,5 +1,5 @@
 //! Toca arquivos WAV gerados na hora, com volume zero, e confere posição, seek, fim de faixa,
-//! gapless, crossfade e a medição de loudness.
+//! gapless, crossfade, velocidade e a medição de loudness.
 //! É ignorado automaticamente em máquinas sem dispositivo de saída (ex.: CI).
 
 use std::path::PathBuf;
@@ -73,6 +73,26 @@ fn plays_seeks_and_finishes() {
     assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
     assert!(!engine.is_loaded());
     assert_eq!(engine.current_duration(), None);
+}
+
+#[test]
+fn speed_keeps_position_in_track_time() {
+    let Some(mut engine) = engine() else { return };
+    let path = write_wav("speed", 6.0, 0.3);
+    engine.load(&path, Duration::ZERO, false, None).unwrap();
+    engine.set_speed(2.0);
+    std::thread::sleep(Duration::from_millis(500));
+    let pos = engine.position();
+    // Meio segundo real em 2× é ~1 s da faixa (a barra de progresso e o scrobble contam isso).
+    assert!(pos > Duration::from_millis(800) && pos < Duration::from_millis(1300), "{pos:?}");
+
+    engine.seek(Duration::from_secs(4));
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(engine.position() >= Duration::from_millis(4000), "{:?}", engine.position());
+    let start = Instant::now();
+    assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
+    // Os 2 s restantes em 2× acabam em ~1 s.
+    assert!(start.elapsed() < Duration::from_millis(1600), "{:?}", start.elapsed());
 }
 
 #[test]

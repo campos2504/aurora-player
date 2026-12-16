@@ -24,6 +24,7 @@ pub mod smart;
 pub mod state;
 pub mod tagedit;
 pub mod thumbs;
+pub mod timestretch;
 pub mod ui;
 pub mod watch;
 

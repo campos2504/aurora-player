@@ -35,6 +35,8 @@ pub struct DspParams {
     pub eq_enabled: AtomicBool,
     gains: [AtomicU32; EQ_BANDS],
     preamp_db: AtomicU32,
+    /// Velocidade de reprodução (o tom é preservado em [`crate::timestretch`]).
+    speed: AtomicU32,
     version: AtomicU64,
 }
 
@@ -50,6 +52,7 @@ impl DspParams {
             eq_enabled: AtomicBool::new(false),
             gains: std::array::from_fn(|_| f32_atomic(0.0)),
             preamp_db: f32_atomic(0.0),
+            speed: f32_atomic(1.0),
             version: AtomicU64::new(1),
         }
     }
@@ -85,6 +88,15 @@ impl DspParams {
 
     pub fn preamp(&self) -> f32 {
         f32::from_bits(self.preamp_db.load(Ordering::Relaxed))
+    }
+
+    pub fn set_speed(&self, speed: f32) {
+        let speed = speed.clamp(crate::timestretch::MIN_SPEED, crate::timestretch::MAX_SPEED);
+        self.speed.store(speed.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn speed(&self) -> f32 {
+        f32::from_bits(self.speed.load(Ordering::Relaxed))
     }
 
     fn version(&self) -> u64 {

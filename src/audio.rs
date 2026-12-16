@@ -17,9 +17,10 @@ use rodio::{ChannelCount, MixerDeviceSink, Player, SampleRate, Source};
 use crate::dsp::{Analyzer, DspParams, Fader, Processor};
 use crate::formats::{self, BoxedSource, Media};
 use crate::output::{self, OutputInfo};
+use crate::timestretch::{Progress, TimeStretch};
 
 /// Fonte que passa cada amostra pelo equalizador/ganho, aplica o fader do deck
-/// e alimenta o analisador.
+/// e alimenta o analisador. A velocidade (com o tom preservado) vem antes, em `inner`.
 struct DspSource<S: Source> {
     inner: S,
     processor: Processor,
@@ -107,6 +108,8 @@ struct Item {
     cancelled: Arc<AtomicBool>,
     /// Duração informada pelo decodificador (mais confiável que a das tags em MP3 VBR).
     duration: Option<Duration>,
+    /// Posição no tempo da música (em 2× ela anda dois segundos por segundo real).
+    progress: Arc<Progress>,
 }
 
 pub struct AudioEngine {
@@ -286,6 +289,7 @@ impl AudioEngine {
     pub fn set_output(&mut self, device: Option<String>, bit_perfect: bool) -> Result<()> {
         self.device = device;
         self.bit_perfect = bit_perfect;
+        self.params.set_speed(self.player_speed());
         let target = if bit_perfect { self.track_format } else { None };
         self.open_stream(target)
     }
@@ -340,9 +344,10 @@ impl AudioEngine {
         let generation = self.next_generation;
         self.next_generation += 1;
         let cancelled = Arc::new(AtomicBool::new(false));
+        let progress = Arc::new(Progress::default());
         let d = &self.decks[deck];
         d.player.append(DspSource {
-            inner: decoder,
+            inner: TimeStretch::new(decoder, self.params.clone(), progress.clone()),
             processor: Processor::new(self.params.clone(), self.analyzer.clone(), gain_db, deck as u8),
             fader: d.fader.clone(),
             cancelled: cancelled.clone(),
@@ -356,7 +361,7 @@ impl AudioEngine {
         d.player.append(rodio::source::EmptyCallback::new(Box::new(move || {
             finished.fetch_max(generation, Ordering::AcqRel);
         })));
-        Ok(Item { generation, cancelled, duration })
+        Ok(Item { generation, cancelled, duration, progress })
     }
 
     fn deck(&self) -> Option<&Deck> {
@@ -393,7 +398,6 @@ impl AudioEngine {
         self.current = Some(item);
         let player = &self.decks[deck].player;
         player.set_volume(self.player_volume());
-        player.set_speed(self.player_speed());
         if start > Duration::from_millis(500) && self.stream_alive() {
             Self::seek_player(player, start);
         }
@@ -438,7 +442,6 @@ impl AudioEngine {
         let item = self.append(new, &media, gain_db)?;
         let incoming = &self.decks[new];
         incoming.player.set_volume(self.player_volume());
-        incoming.player.set_speed(self.player_speed());
         incoming.player.play();
         incoming.fader.fade_to(1.0, secs);
 
@@ -535,8 +538,9 @@ impl AudioEngine {
         self.deck().is_none_or(|d| d.player.is_paused())
     }
 
+    /// Posição da faixa atual no tempo da música (não muda de escala com a velocidade).
     pub fn position(&self) -> Duration {
-        self.deck().map(|d| d.player.get_pos()).unwrap_or_default()
+        self.current.as_ref().map(|i| i.progress.get()).unwrap_or_default()
     }
 
     pub fn seek(&mut self, pos: Duration) {
@@ -562,11 +566,11 @@ impl AudioEngine {
         }
     }
 
+    /// Velocidade de reprodução sem mudar o tom; o `Player` do rodio fica sempre em 1.0 (ele
+    /// reamostra, e a voz fica fina). A troca vale na hora, inclusive no meio da faixa.
     pub fn set_speed(&mut self, speed: f32) {
-        self.speed = speed.clamp(0.25, 3.0);
-        for d in &self.decks {
-            d.player.set_speed(self.player_speed());
-        }
+        self.speed = speed.clamp(crate::timestretch::MIN_SPEED, crate::timestretch::MAX_SPEED);
+        self.params.set_speed(self.player_speed());
     }
 }
 
