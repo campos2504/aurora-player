@@ -1,7 +1,7 @@
 //! Interface das playlists inteligentes: seção da barra lateral, editor de regras e exclusão.
 
 use gpui::{
-    AnyElement, App, ClickEvent, Context, Entity, Focusable, FontWeight, MouseButton, Pixels, Point, SharedString,
+    AnyElement, App, ClickEvent, Context, Div, Entity, Focusable, FontWeight, MouseButton, Pixels, Point, SharedString,
     Subscription, Window, anchored, deferred, div, point, prelude::*, px,
 };
 
@@ -286,10 +286,73 @@ impl Aurora {
     }
 
     fn render_smart_editor(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
+        let Some(count) = self.smart_preview_count(cx) else { return div().into_any_element() };
+        self.style_smart_inputs(theme, cx);
+        let rules = self.render_smart_rules(theme, window, cx);
         let Some(editor) = &self.smart.editor else { return div().into_any_element() };
-        // Prévia: quantas faixas o rascunho pega (só reavalia quando o rascunho muda).
+
+        let title = if editor.target.is_some() { "Editar playlist inteligente" } else { "Nova playlist inteligente" };
+        let match_all = editor.match_all;
+        let toggle = |id: &'static str, label: &'static str, active: bool, all: bool, cx: &mut Context<Self>| {
+            segment_option(id, label, active, theme).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(e) = &mut this.smart.editor {
+                    e.match_all = all;
+                }
+                cx.notify()
+            }))
+        };
+
+        let body =
+            dialog("smart-editor", 700.0, theme)
+                .max_h(px(window.viewport_size().height / px(1.0) - 80.0))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(10.0))
+                        .child(icon(Icon::Wand, 18.0, theme.accent))
+                        .child(div().text_size(px(18.0)).font_weight(FontWeight::BOLD).child(title)),
+                )
+                .child(input_box(&editor.name, window, cx, theme).h(px(42.0)).text_size(px(14.0)))
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap(px(8.0))
+                        .text_size(px(13.0))
+                        .child("Incluir faixas que atendem a")
+                        .child(
+                            segment_group(theme)
+                                .child(toggle("smart-all", "todas", match_all, true, cx))
+                                .child(toggle("smart-any", "qualquer uma", !match_all, false, cx)),
+                        )
+                        .child("das regras:"),
+                )
+                .child(div().id("smart-rules").flex_shrink(1.0).min_h_0().overflow_y_scroll().child(rules))
+                .child(div().flex().child(
+                    pill_button("smart-add", Some(Icon::Plus), "Adicionar regra", false, theme).on_click(cx.listener(
+                        |this, _, window, cx| {
+                            let mut subs = Vec::new();
+                            let row = this.smart_rule_row(&Rule::new(Field::Artist), &mut subs, window, cx);
+                            if let Some(e) = &mut this.smart.editor {
+                                e.rules.push(row);
+                                e._subs.extend(subs);
+                            }
+                            cx.notify()
+                        },
+                    )),
+                ))
+                .child(div().h(px(1.0)).bg(theme.border))
+                .child(self.render_smart_sort_row(theme, window, cx))
+                .child(render_smart_footer(count, theme, cx));
+        centered(body)
+    }
+
+    /// Quantas faixas o rascunho pega (só reavalia quando o rascunho muda).
+    fn smart_preview_count(&mut self, cx: &mut Context<Self>) -> Option<usize> {
+        let editor = self.smart.editor.as_ref()?;
         let draft = Self::smart_draft(editor, cx);
-        let count = match &editor.preview {
+        Some(match &editor.preview {
             Some((d, n)) if *d == draft => *n,
             _ => {
                 let n = draft.evaluate(&self.library, &self.smart_stats()).len();
@@ -298,8 +361,12 @@ impl Aurora {
                 }
                 n
             }
-        };
-        let Some(editor) = &self.smart.editor else { return div().into_any_element() };
+        })
+    }
+
+    /// Campos do editor acompanham o tema (a cor de destaque muda com a capa).
+    fn style_smart_inputs(&self, theme: &Theme, cx: &mut Context<Self>) {
+        let Some(editor) = &self.smart.editor else { return };
         let style = InputStyle::from_theme(theme);
         let mut all_inputs = vec![editor.name.clone(), editor.limit.clone()];
         for r in &editor.rules {
@@ -309,10 +376,12 @@ impl Aurora {
         for input in &all_inputs {
             input.update(cx, |i, _| i.set_style(style));
         }
+    }
 
-        let title = if editor.target.is_some() { "Editar playlist inteligente" } else { "Nova playlist inteligente" };
-        let match_all = editor.match_all;
+    /// Uma linha por regra: campo, condição, valor(es) e remover.
+    fn render_smart_rules(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
         let mut rules = div().flex().flex_col().gap(px(8.0));
+        let Some(editor) = &self.smart.editor else { return rules };
         for (k, r) in editor.rules.iter().enumerate() {
             let kind = r.field.kind();
             let mut row = div()
@@ -355,113 +424,44 @@ impl Aurora {
                 div().text_size(px(12.0)).text_color(theme.text_faint).child("Sem regras: entram todas as faixas."),
             );
         }
+        rules
+    }
 
-        let toggle = |id: &'static str, label: &'static str, active: bool, all: bool, cx: &mut Context<Self>| {
-            segment_option(id, label, active, theme).on_click(cx.listener(move |this, _, _, cx| {
-                if let Some(e) = &mut this.smart.editor {
-                    e.match_all = all;
-                }
-                cx.notify()
-            }))
-        };
-
+    /// Ordenação e limite de faixas.
+    fn render_smart_sort_row(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let Some(editor) = &self.smart.editor else { return div() };
         let limit_on = editor.limit_on;
-        let body = dialog("smart-editor", 700.0, theme)
-            .max_h(px(window.viewport_size().height / px(1.0) - 80.0))
+
+        div()
+            .flex()
+            .items_center()
+            .gap(px(10.0))
+            .text_size(px(13.0))
+            .child("Ordenar por")
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(icon(Icon::Wand, 18.0, theme.accent))
-                    .child(div().text_size(px(18.0)).font_weight(FontWeight::BOLD).child(title)),
+                dropdown_button("smart-sort", editor.sort.label(), 200.0, theme).on_click(
+                    cx.listener(|this, ev: &ClickEvent, _, cx| this.open_smart_dropdown(DropKind::Sort, ev, cx)),
+                ),
             )
-            .child(input_box(&editor.name, window, cx, theme).h(px(42.0)).text_size(px(14.0)))
+            .child(div().flex_1())
             .child(
                 div()
+                    .id("smart-limit-toggle")
                     .flex()
                     .items_center()
                     .gap(px(8.0))
-                    .text_size(px(13.0))
-                    .child("Incluir faixas que atendem a")
-                    .child(segment_group(theme).child(toggle("smart-all", "todas", match_all, true, cx)).child(toggle(
-                        "smart-any",
-                        "qualquer uma",
-                        !match_all,
-                        false,
-                        cx,
-                    )))
-                    .child("das regras:"),
-            )
-            .child(div().id("smart-rules").flex_shrink(1.0).min_h_0().overflow_y_scroll().child(rules))
-            .child(div().flex().child(
-                pill_button("smart-add", Some(Icon::Plus), "Adicionar regra", false, theme).on_click(cx.listener(
-                    |this, _, window, cx| {
-                        let mut subs = Vec::new();
-                        let row = this.smart_rule_row(&Rule::new(Field::Artist), &mut subs, window, cx);
+                    .cursor_pointer()
+                    .child(switch(limit_on, theme))
+                    .child("Limitar a")
+                    .on_click(cx.listener(|this, _, _, cx| {
                         if let Some(e) = &mut this.smart.editor {
-                            e.rules.push(row);
-                            e._subs.extend(subs);
+                            e.limit_on = !e.limit_on;
                         }
                         cx.notify()
-                    },
-                )),
-            ))
-            .child(div().h(px(1.0)).bg(theme.border))
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .text_size(px(13.0))
-                    .child("Ordenar por")
-                    .child(dropdown_button("smart-sort", editor.sort.label(), 200.0, theme).on_click(
-                        cx.listener(|this, ev: &ClickEvent, _, cx| this.open_smart_dropdown(DropKind::Sort, ev, cx)),
-                    ))
-                    .child(div().flex_1())
-                    .child(
-                        div()
-                            .id("smart-limit-toggle")
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .cursor_pointer()
-                            .child(switch(limit_on, theme))
-                            .child("Limitar a")
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                if let Some(e) = &mut this.smart.editor {
-                                    e.limit_on = !e.limit_on;
-                                }
-                                cx.notify()
-                            })),
-                    )
-                    .child(
-                        input_box(&editor.limit, window, cx, theme).w(px(64.0)).when(!limit_on, |el| el.opacity(0.45)),
-                    )
-                    .child("faixas"),
+                    })),
             )
-            .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .child(
-                        div()
-                            .flex_1()
-                            .text_size(px(12.0))
-                            .text_color(theme.text_muted)
-                            .child(format!("{} na biblioteca atendem às regras", plural(count, "faixa", "faixas"))),
-                    )
-                    .child(
-                        pill_button("smart-cancel", None, "Cancelar", false, theme)
-                            .on_click(cx.listener(|this, _, window, cx| this.close_smart_editor(window, cx))),
-                    )
-                    .child(
-                        pill_button("smart-save", None, "Salvar", true, theme)
-                            .on_click(cx.listener(|this, _, window, cx| this.save_smart_editor(window, cx))),
-                    ),
-            );
-        centered(body)
+            .child(input_box(&editor.limit, window, cx, theme).w(px(64.0)).when(!limit_on, |el| el.opacity(0.45)))
+            .child("faixas")
     }
 
     fn open_smart_dropdown(&mut self, kind: DropKind, ev: &ClickEvent, cx: &mut Context<Self>) {
@@ -577,4 +577,27 @@ fn dropdown_button(
         .hover(move |s| s.bg(hover))
         .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
         .child(icon(Icon::ChevronDown, 13.0, theme.text_muted))
+}
+
+/// Prévia da contagem, cancelar e salvar.
+fn render_smart_footer(count: usize, theme: &Theme, cx: &mut Context<Aurora>) -> Div {
+    div()
+        .flex()
+        .items_center()
+        .gap(px(10.0))
+        .child(
+            div()
+                .flex_1()
+                .text_size(px(12.0))
+                .text_color(theme.text_muted)
+                .child(format!("{} na biblioteca atendem às regras", plural(count, "faixa", "faixas"))),
+        )
+        .child(
+            pill_button("smart-cancel", None, "Cancelar", false, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.close_smart_editor(window, cx))),
+        )
+        .child(
+            pill_button("smart-save", None, "Salvar", true, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.save_smart_editor(window, cx))),
+        )
 }

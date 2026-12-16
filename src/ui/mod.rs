@@ -1,6 +1,8 @@
 //! Interface: um único `Entity<Aurora>` guarda o estado do player e desenha tudo.
 
+mod actions;
 mod cast_menu;
+mod context_menu;
 mod dnd;
 mod folder_view;
 mod image_lru;
@@ -15,6 +17,8 @@ mod player_bar;
 mod rating;
 mod scrobble_settings;
 pub mod selection;
+mod settings;
+mod sidebar;
 mod smart_ui;
 mod tag_editor;
 pub mod theme;
@@ -41,7 +45,7 @@ use crate::loudness;
 use crate::lyrics::{self, Lyrics};
 use crate::media::{MediaCommand, SystemMedia};
 use crate::queue::Queue;
-use crate::state::{self, Normalization, PersistedState, Playlist};
+use crate::state::{self, PersistedState, Playlist};
 pub use dnd::{DragPreview, DragSource, DraggedTracks};
 use input::{InputStyle, TextInput, key};
 pub use selection::Selection;

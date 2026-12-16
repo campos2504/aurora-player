@@ -3,7 +3,7 @@
 
 use std::time::Instant;
 
-use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, MouseButton, Subscription, div, prelude::*, px};
+use gpui::{AnyElement, Context, Div, Entity, Focusable, FontWeight, MouseButton, Subscription, div, prelude::*, px};
 
 use super::input::{InputStyle, TextInput, TextInputEvent};
 use super::theme::Theme;
@@ -497,170 +497,22 @@ impl Aurora {
     }
 
     pub(super) fn render_scrobble_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let muted = |text: String| hint(text, theme);
-        let heading = |name: &'static str| {
-            div()
-                .flex()
-                .items_center()
-                .gap(px(8.0))
-                .child(icon(Icon::Wave, 14.0, theme.accent))
-                .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(name))
-        };
-        let status = |s: &ScrobbleState, service: Service, user: &Option<String>| {
-            let i = slot(service);
-            if s.needs_reconnect[i] {
-                format!("Sessão recusada pelo {} — desconecte e conecte de novo", service.name())
-            } else {
-                let user = user.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| "usuário".into());
-                let mut text = format!("Conectado como {user}");
-                if let Some(err) = &s.last_error[i] {
-                    text.push_str(&format!(" · último erro: {err}"));
-                }
-                text
-            }
-        };
-
-        // ListenBrainz
-        let mut lb = div().flex().flex_col().gap(px(8.0)).child(heading("ListenBrainz"));
-        if !self.scrobble.loaded {
-            lb = lb.child(muted("Carregando…".into()));
-        } else if self.scrobble.lb_token.is_some() {
-            let text = status(&self.scrobble, Service::ListenBrainz, &self.st.scrobble.listenbrainz_user);
-            lb = lb.child(connected_row(text, "lb-disconnect", Self::listenbrainz_disconnect, theme, cx));
-        } else {
-            let field = self.scrobble_input(
-                |s| &mut s.lb_input,
-                "Token do ListenBrainz",
-                Self::listenbrainz_connect,
-                theme,
-                cx,
-            );
-            let checking = self.scrobble.lb_checking;
-            lb = lb
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(4.0))
-                        .child(muted("Copie o token do ListenBrainz em".into()))
-                        .child(
-                            div()
-                                .id("lb-link")
-                                .text_size(px(12.0))
-                                .text_color(theme.accent)
-                                .cursor_pointer()
-                                .hover(|s| s.underline())
-                                .child("listenbrainz.org/settings")
-                                .on_click(|_, _, cx| cx.open_url(listenbrainz::SETTINGS_URL)),
-                        ),
-                )
-                .child(
-                    div().flex().items_center().gap(px(10.0)).child(field).child(
-                        pill_button(
-                            "lb-connect",
-                            None,
-                            if checking { "Verificando…" } else { "Conectar" },
-                            true,
-                            theme,
-                        )
-                        .on_click(cx.listener(|this, _, _, cx| {
-                            this.listenbrainz_connect(cx);
-                            cx.notify()
-                        })),
-                    ),
-                );
-        }
-
-        // Last.fm
-        let mut lfm = div().flex().flex_col().gap(px(8.0)).child(heading("Last.fm"));
-        let key = self.lastfm_key();
-        let busy = self.scrobble.lfm_busy;
-        if !self.scrobble.loaded {
-            lfm = lfm.child(muted("Carregando…".into()));
-        } else if self.scrobble.lfm_session.is_some() {
-            let text = status(&self.scrobble, Service::LastFm, &self.st.scrobble.lastfm_user);
-            lfm = lfm.child(connected_row(text, "lfm-disconnect", Self::lastfm_disconnect, theme, cx));
-        } else if key.is_some() && self.scrobble.lfm_token.is_some() {
-            lfm = lfm
-                .child(muted(
-                    "Autorize o Aurora na página do Last.fm que abriu no navegador e depois conclua aqui.".into(),
-                ))
-                .child(
-                    div()
-                        .flex()
-                        .gap(px(10.0))
-                        .child(
-                            pill_button(
-                                "lfm-finish",
-                                Some(Icon::Check),
-                                if busy { "Verificando…" } else { "Concluir conexão" },
-                                true,
-                                theme,
-                            )
-                            .on_click(cx.listener(|this, _, _, cx| {
-                                this.lastfm_finish(cx);
-                                cx.notify()
-                            })),
-                        )
-                        .child(pill_button("lfm-cancel", None, "Cancelar", false, theme).on_click(cx.listener(
-                            |this, _, _, cx| {
-                                this.scrobble.lfm_token = None;
-                                cx.notify()
-                            },
-                        ))),
-                );
-        } else if key.is_some() {
-            lfm = lfm.child(muted("Abre o site do Last.fm para você autorizar o Aurora.".into())).child(
-                div().flex().child(
-                    pill_button(
-                        "lfm-connect",
-                        None,
-                        if busy { "Abrindo…" } else { "Conectar ao Last.fm" },
-                        true,
-                        theme,
-                    )
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.lastfm_connect(cx);
-                        cx.notify()
-                    })),
-                ),
-            );
-        } else {
-            lfm = lfm.child(muted("Indisponível nesta versão (configure uma API key)".into()));
-        }
-        let custom_key = !self.st.scrobble.lastfm_api_key.is_empty();
-        if self.scrobble.loaded && self.scrobble.lfm_session.is_none() && (key.is_none() || custom_key) {
-            let key_field =
-                self.scrobble_input(|s| &mut s.lfm_key_input, "API key do Last.fm", Self::lastfm_save_key, theme, cx);
-            let secret_field =
-                self.scrobble_input(|s| &mut s.lfm_secret_input, "Shared secret", Self::lastfm_save_key, theme, cx);
-            lfm = lfm.child(muted("Avançado: use a sua própria chave (last.fm/api/account/create).".into())).child(
-                div().flex().items_center().gap(px(10.0)).child(key_field).child(secret_field).child(
-                    pill_button("lfm-save-key", None, "Salvar", false, theme).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.lastfm_save_key(cx);
-                            cx.notify()
-                        },
-                    )),
-                ),
-            );
-        }
-
         let pending = self.scrobble.queue.total();
         let pending_label = if pending == 0 {
             "Nenhum scrobble pendente".to_string()
         } else {
             format!("{} na fila", plural(pending, "scrobble pendente", "scrobbles pendentes"))
         };
-
+        let listenbrainz = self.render_listenbrainz_section(theme, cx);
+        let lastfm = self.render_lastfm_section(theme, cx);
         titled_card("Scrobbling", theme)
             .gap(px(16.0))
-            .child(muted(
-                "Registra o que você ouve: conta depois de metade da faixa ou 4 minutos (faixas com mais de 30 s)."
-                    .into(),
+            .child(hint(
+                "Registra o que você ouve: conta depois de metade da faixa ou 4 minutos (faixas com mais de 30 s).",
+                theme,
             ))
-            .child(lb)
-            .child(lfm)
+            .child(listenbrainz)
+            .child(lastfm)
             .child(toggle_row(
                 "set-now-playing",
                 "Enviar “tocando agora”",
@@ -675,15 +527,136 @@ impl Aurora {
                     .flex()
                     .items_center()
                     .gap(px(12.0))
-                    .child(pill_button("scrobble-send", Some(Icon::Refresh), "Enviar agora", false, theme).on_click(
-                        cx.listener(|this, _, _, cx| {
-                            this.scrobble_send_now(cx);
-                            cx.notify()
-                        }),
+                    .child(action_button(
+                        "scrobble-send",
+                        Some(Icon::Refresh),
+                        "Enviar agora",
+                        false,
+                        theme,
+                        cx,
+                        Self::scrobble_send_now,
                     ))
-                    .child(muted(pending_label)),
+                    .child(hint(pending_label, theme)),
             )
             .into_any_element()
+    }
+
+    /// "Conectado como …" (com o último erro) ou o aviso de que a sessão foi recusada.
+    fn scrobble_status(&self, service: Service, user: &Option<String>) -> String {
+        let i = slot(service);
+        if self.scrobble.needs_reconnect[i] {
+            format!("Sessão recusada pelo {} — desconecte e conecte de novo", service.name())
+        } else {
+            let user = user.clone().filter(|u| !u.is_empty()).unwrap_or_else(|| "usuário".into());
+            let mut text = format!("Conectado como {user}");
+            if let Some(err) = &self.scrobble.last_error[i] {
+                text.push_str(&format!(" · último erro: {err}"));
+            }
+            text
+        }
+    }
+
+    fn render_listenbrainz_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let section = service_section("ListenBrainz", theme);
+        if !self.scrobble.loaded {
+            return section.child(hint("Carregando…", theme));
+        }
+        if self.scrobble.lb_token.is_some() {
+            let text = self.scrobble_status(Service::ListenBrainz, &self.st.scrobble.listenbrainz_user);
+            return section.child(connected_row(text, "lb-disconnect", Self::listenbrainz_disconnect, theme, cx));
+        }
+        let field =
+            self.scrobble_input(|s| &mut s.lb_input, "Token do ListenBrainz", Self::listenbrainz_connect, theme, cx);
+        let label = if self.scrobble.lb_checking { "Verificando…" } else { "Conectar" };
+        section
+            .child(
+                div().flex().items_center().gap(px(4.0)).child(hint("Copie o token do ListenBrainz em", theme)).child(
+                    div()
+                        .id("lb-link")
+                        .text_size(px(12.0))
+                        .text_color(theme.accent)
+                        .cursor_pointer()
+                        .hover(|s| s.underline())
+                        .child("listenbrainz.org/settings")
+                        .on_click(|_, _, cx| cx.open_url(listenbrainz::SETTINGS_URL)),
+                ),
+            )
+            .child(div().flex().items_center().gap(px(10.0)).child(field).child(action_button(
+                "lb-connect",
+                None,
+                label,
+                true,
+                theme,
+                cx,
+                Self::listenbrainz_connect,
+            )))
+    }
+
+    fn render_lastfm_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let mut section = service_section("Last.fm", theme);
+        let key = self.lastfm_key();
+        let busy = self.scrobble.lfm_busy;
+        if !self.scrobble.loaded {
+            section = section.child(hint("Carregando…", theme));
+        } else if self.scrobble.lfm_session.is_some() {
+            let text = self.scrobble_status(Service::LastFm, &self.st.scrobble.lastfm_user);
+            section = section.child(connected_row(text, "lfm-disconnect", Self::lastfm_disconnect, theme, cx));
+        } else if key.is_some() && self.scrobble.lfm_token.is_some() {
+            let finish = if busy { "Verificando…" } else { "Concluir conexão" };
+            section = section
+                .child(hint(
+                    "Autorize o Aurora na página do Last.fm que abriu no navegador e depois conclua aqui.",
+                    theme,
+                ))
+                .child(
+                    div()
+                        .flex()
+                        .gap(px(10.0))
+                        .child(action_button(
+                            "lfm-finish",
+                            Some(Icon::Check),
+                            finish,
+                            true,
+                            theme,
+                            cx,
+                            Self::lastfm_finish,
+                        ))
+                        .child(action_button("lfm-cancel", None, "Cancelar", false, theme, cx, |this, _| {
+                            this.scrobble.lfm_token = None
+                        })),
+                );
+        } else if key.is_some() {
+            let label = if busy { "Abrindo…" } else { "Conectar ao Last.fm" };
+            section = section.child(hint("Abre o site do Last.fm para você autorizar o Aurora.", theme)).child(
+                div().flex().child(action_button("lfm-connect", None, label, true, theme, cx, Self::lastfm_connect)),
+            );
+        } else {
+            section = section.child(hint("Indisponível nesta versão (configure uma API key)", theme));
+        }
+        let custom_key = !self.st.scrobble.lastfm_api_key.is_empty();
+        if self.scrobble.loaded && self.scrobble.lfm_session.is_none() && (key.is_none() || custom_key) {
+            section = section.children(self.render_lastfm_key_fields(theme, cx));
+        }
+        section
+    }
+
+    /// Avançado: API key e shared secret próprios do Last.fm.
+    fn render_lastfm_key_fields(&mut self, theme: &Theme, cx: &mut Context<Self>) -> [AnyElement; 2] {
+        let key_field =
+            self.scrobble_input(|s| &mut s.lfm_key_input, "API key do Last.fm", Self::lastfm_save_key, theme, cx);
+        let secret_field =
+            self.scrobble_input(|s| &mut s.lfm_secret_input, "Shared secret", Self::lastfm_save_key, theme, cx);
+        [
+            hint("Avançado: use a sua própria chave (last.fm/api/account/create).", theme).into_any_element(),
+            div()
+                .flex()
+                .items_center()
+                .gap(px(10.0))
+                .child(key_field)
+                .child(secret_field)
+                .child(action_button("lfm-save-key", None, "Salvar", false, theme, cx, Self::lastfm_save_key))
+                .into_any_element(),
+        ]
     }
 }
 
@@ -695,15 +668,43 @@ fn connected_row(
     theme: &Theme,
     cx: &mut Context<Aurora>,
 ) -> impl IntoElement {
-    div().flex().items_center().gap(px(12.0)).child(div().flex_1().min_w_0().child(hint(status, theme))).child(
-        pill_button(id, None, "Desconectar", false, theme).on_click(cx.listener(move |this, _, _, cx| {
-            disconnect(this, cx);
-            cx.notify()
-        })),
-    )
+    div()
+        .flex()
+        .items_center()
+        .gap(px(12.0))
+        .child(div().flex_1().min_w_0().child(hint(status, theme)))
+        .child(action_button(id, None, "Desconectar", false, theme, cx, disconnect))
 }
 
 /// Grava (ou apaga) um segredo em segundo plano: o cofre do sistema pode bloquear.
 fn store_secret(name: &'static str, value: Option<String>, cx: &mut Context<Aurora>) {
     cx.background_executor().spawn(async move { secrets::set(name, value.as_deref()) }).detach();
+}
+
+/// Bloco de um serviço: título com ícone e o conteúdo embaixo.
+fn service_section(name: &'static str, theme: &Theme) -> Div {
+    div().flex().flex_col().gap(px(8.0)).child(
+        div()
+            .flex()
+            .items_center()
+            .gap(px(8.0))
+            .child(icon(Icon::Wave, 14.0, theme.accent))
+            .child(div().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(name)),
+    )
+}
+
+/// Botão pílula que chama `action` e redesenha.
+fn action_button(
+    id: &'static str,
+    ic: Option<Icon>,
+    label: &'static str,
+    primary: bool,
+    theme: &Theme,
+    cx: &mut Context<Aurora>,
+    action: fn(&mut Aurora, &mut Context<Aurora>),
+) -> impl IntoElement {
+    pill_button(id, ic, label, primary, theme).on_click(cx.listener(move |this, _, _, cx| {
+        action(this, cx);
+        cx.notify()
+    }))
 }

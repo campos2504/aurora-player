@@ -1,8 +1,8 @@
 //! Estruturas recorrentes: cards dos ajustes, diálogos, cabeçalhos de página, navegação e campos.
 
 use gpui::{
-    AnyElement, App, Div, ElementId, Entity, Focusable, FontWeight, MouseButton, SharedString, Stateful, Window, div,
-    prelude::*, px,
+    AnyElement, App, Div, ElementId, Entity, Focusable, FontWeight, MouseButton, SharedString, Stateful, Window,
+    WindowControlArea, div, prelude::*, px,
 };
 
 use super::{icon, soft_shadow};
@@ -207,4 +207,19 @@ pub fn input_box(input: &Entity<TextInput>, window: &Window, cx: &App, theme: &T
             cx.stop_propagation();
         })
         .child(input.clone())
+}
+
+/// Área vazia que arrasta a janela (barra de título desenhada pelo app).
+pub fn drag_region() -> Div {
+    div().window_control_area(WindowControlArea::Drag).on_mouse_down(MouseButton::Left, |ev, window, _| {
+        // No Windows o sistema cuida do arraste e do duplo clique pelo hit-test.
+        if cfg!(target_os = "windows") {
+            return;
+        }
+        if ev.click_count == 2 {
+            window.zoom_window();
+        } else {
+            window.start_window_move();
+        }
+    })
 }

@@ -1,0 +1,108 @@
+//! Ações de teclado da janela (as teclas ficam em `ui::bind_keys`).
+
+use gpui::{Context, Div, Focusable, Stateful, prelude::*};
+
+use super::*;
+
+impl Aurora {
+    /// Reprodução: tocar/pausar, faixas, busca na faixa, volume, aleatório e repetir.
+    pub(super) fn with_playback_actions(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        root.on_action(cx.listener(|this, _: &PlayPause, _, cx| this.toggle_play(cx)))
+            .on_action(cx.listener(|this, _: &Next, _, cx| this.next(cx)))
+            .on_action(cx.listener(|this, _: &Previous, _, cx| this.previous(cx)))
+            .on_action(cx.listener(|this, _: &Stop, _, cx| this.stop(cx)))
+            .on_action(cx.listener(|this, _: &SeekForward, _, cx| {
+                this.seek_by(5.0);
+                cx.notify()
+            }))
+            .on_action(cx.listener(|this, _: &SeekBackward, _, cx| {
+                this.seek_by(-5.0);
+                cx.notify()
+            }))
+            .on_action(cx.listener(|this, _: &VolumeUp, _, cx| {
+                this.set_volume(this.st.volume + 0.05);
+                cx.notify()
+            }))
+            .on_action(cx.listener(|this, _: &VolumeDown, _, cx| {
+                this.set_volume(this.st.volume - 0.05);
+                cx.notify()
+            }))
+            .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
+                this.toggle_mute();
+                cx.notify()
+            }))
+            .on_action(cx.listener(|this, _: &ToggleShuffle, _, cx| {
+                this.toggle_shuffle();
+                cx.notify()
+            }))
+            .on_action(cx.listener(|this, _: &CycleRepeat, _, cx| {
+                this.cycle_repeat();
+                cx.notify()
+            }))
+    }
+
+    /// Navegação, biblioteca, seleção e janela.
+    pub(super) fn with_app_actions(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        root.on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
+            window.focus(&this.search.input.focus_handle(cx), cx);
+            this.search.input.update(cx, |input, cx| input.select_all(window, cx));
+            if !this.page.is_track_list() && !matches!(this.page, Page::Albums | Page::Artists | Page::Genres) {
+                this.navigate(Page::Songs, cx);
+            }
+            cx.notify()
+        }))
+        .on_action(cx.listener(|this, _: &ToggleEqualizer, _, cx| {
+            this.popover = if this.popover == Some(Popover::Equalizer) { None } else { Some(Popover::Equalizer) };
+            cx.notify()
+        }))
+        .on_action(cx.listener(|this, _: &ShowNowPlaying, _, cx| this.navigate(Page::NowPlaying, cx)))
+        .on_action(cx.listener(|this, _: &ShowQueue, _, cx| this.navigate(Page::Queue, cx)))
+        .on_action(cx.listener(|this, _: &ShowLibrary, _, cx| this.navigate(Page::Songs, cx)))
+        .on_action(cx.listener(|this, _: &ToggleLike, _, cx| {
+            if let Some(n) = &this.now {
+                let t = n.track;
+                this.toggle_favorite(t);
+            }
+            cx.notify()
+        }))
+        .on_action(cx.listener(|this, _: &AddFolder, _, cx| this.prompt_add_folder(cx)))
+        .on_action(cx.listener(|this, _: &Rescan, _, cx| this.start_scan(cx)))
+        .on_action(
+            cx.listener(|this, _: &super::tag_editor::EditTags, window, cx| this.edit_selection_tags(window, cx)),
+        )
+        .on_action(cx.listener(|this, _: &Back, window, cx| {
+            if this.menu.is_some() || this.popover.is_some() || this.modal.is_some() || this.tags.editor.is_some() {
+                this.menu = None;
+                this.popover = None;
+                this.modal = None;
+                this.tags.editor = None;
+                cx.notify();
+            } else if this.smart.editor.is_some() || this.smart.confirm_delete.is_some() {
+                this.smart.confirm_delete = None;
+                this.close_smart_editor(window, cx);
+            } else {
+                this.go_back(cx);
+            }
+        }))
+        .on_action(cx.listener(|this, _: &Quit, _, cx| {
+            this.persist();
+            cx.quit();
+        }))
+        // Só com o foco na janela (não num campo de texto, que pode não tratar essas teclas).
+        .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+            if this.focus.is_focused(window) {
+                this.select_all(cx)
+            }
+        }))
+        .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.step_selection(-1, false, cx)))
+        .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step_selection(1, false, cx)))
+        .on_action(cx.listener(|this, _: &ExtendPrev, _, cx| this.step_selection(-1, true, cx)))
+        .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.step_selection(1, true, cx)))
+        .on_action(cx.listener(|this, _: &PlaySelection, _, cx| this.play_selection(cx)))
+        .on_action(cx.listener(|this, _: &RemoveSelection, window, cx| {
+            if this.focus.is_focused(window) {
+                this.remove_selection(cx)
+            }
+        }))
+    }
+}
