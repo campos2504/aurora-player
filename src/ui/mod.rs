@@ -1,0 +1,1189 @@
+//! Interface: um único `Entity<Aurora>` guarda o estado do player e desenha tudo.
+
+mod input;
+mod now_playing;
+mod overlays;
+mod pages;
+mod player_bar;
+pub mod theme;
+mod view;
+mod widgets;
+
+use std::collections::HashMap;
+use std::path::PathBuf;
+use std::sync::Arc;
+use std::sync::atomic::Ordering;
+use std::time::{Duration, Instant};
+
+use gpui::{
+    App, AppContext as _, Context, FocusHandle, Hsla, KeyBinding, PathPromptOptions, Pixels, Point, Task,
+    UniformListScrollHandle, Window, actions,
+};
+
+use crate::audio::AudioEngine;
+use crate::dsp::{EQ_BANDS, EQ_PRESETS, Spectrum};
+use crate::library::{self, Library, ScanProgress, Track, fold};
+use crate::lyrics::{self, Lyrics};
+use crate::media::{MediaCommand, SystemMedia};
+use crate::queue::Queue;
+use crate::state::{self, PersistedState, Playlist};
+use input::{TextInput, key};
+use theme::{Theme, accent_from_rgb, lerp_hsla};
+use widgets::BoundsSlot;
+
+actions!(
+    aurora,
+    [
+        PlayPause,
+        Next,
+        Previous,
+        Stop,
+        SeekForward,
+        SeekBackward,
+        VolumeUp,
+        VolumeDown,
+        ToggleMute,
+        ToggleShuffle,
+        CycleRepeat,
+        FocusSearch,
+        ToggleEqualizer,
+        ShowNowPlaying,
+        ShowQueue,
+        ShowLibrary,
+        Back,
+        ToggleLike,
+        AddFolder,
+        Rescan,
+        Quit,
+    ]
+);
+
+pub const CONTEXT: &str = "Player";
+
+pub fn bind_keys(cx: &mut App) {
+    input::bind_keys(cx);
+    let ctx = Some(CONTEXT);
+    cx.bind_keys([
+        KeyBinding::new("space", PlayPause, ctx),
+        KeyBinding::new(key("secondary-right"), Next, ctx),
+        KeyBinding::new(key("secondary-left"), Previous, ctx),
+        KeyBinding::new(key("secondary-."), Stop, ctx),
+        KeyBinding::new("right", SeekForward, ctx),
+        KeyBinding::new("left", SeekBackward, ctx),
+        KeyBinding::new(key("secondary-up"), VolumeUp, ctx),
+        KeyBinding::new(key("secondary-down"), VolumeDown, ctx),
+        KeyBinding::new(key("secondary-shift-m"), ToggleMute, ctx),
+        KeyBinding::new(key("secondary-s"), ToggleShuffle, ctx),
+        KeyBinding::new(key("secondary-r"), CycleRepeat, ctx),
+        KeyBinding::new(key("secondary-f"), FocusSearch, ctx),
+        KeyBinding::new(key("secondary-e"), ToggleEqualizer, ctx),
+        KeyBinding::new(key("secondary-1"), ShowLibrary, ctx),
+        KeyBinding::new(key("secondary-2"), ShowNowPlaying, ctx),
+        KeyBinding::new(key("secondary-3"), ShowQueue, ctx),
+        KeyBinding::new(key("secondary-l"), ToggleLike, ctx),
+        KeyBinding::new(key("secondary-o"), AddFolder, ctx),
+        KeyBinding::new(key("secondary-shift-r"), Rescan, ctx),
+        KeyBinding::new("escape", Back, ctx),
+        KeyBinding::new("alt-left", Back, ctx),
+        KeyBinding::new(key("secondary-q"), Quit, None),
+        // Teclas de mídia físicas (quando o sistema as entrega à janela).
+        KeyBinding::new("f8", PlayPause, ctx),
+        KeyBinding::new("f9", Next, ctx),
+        KeyBinding::new("f7", Previous, ctx),
+    ]);
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Songs,
+    Albums,
+    Artists,
+    Genres,
+    Favorites,
+    Recent,
+    MostPlayed,
+    Queue,
+    NowPlaying,
+    Settings,
+    Album(usize),
+    Artist(usize),
+    Genre(usize),
+    Playlist(usize),
+}
+
+impl Page {
+    pub fn is_track_list(self) -> bool {
+        matches!(
+            self,
+            Page::Songs
+                | Page::Favorites
+                | Page::Recent
+                | Page::MostPlayed
+                | Page::Album(_)
+                | Page::Artist(_)
+                | Page::Genre(_)
+                | Page::Playlist(_)
+        )
+    }
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SortKey {
+    Natural,
+    Title,
+    Artist,
+    Album,
+    Duration,
+    Plays,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Drag {
+    Seek,
+    Volume,
+    EqBand(usize),
+    Preamp,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Popover {
+    Speed,
+    Sleep,
+    Equalizer,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum MenuOrigin {
+    Library,
+    Playlist { playlist: usize, row: usize },
+    Queue { row: usize },
+}
+
+pub struct ContextMenu {
+    pub position: Point<Pixels>,
+    pub tracks: Vec<usize>,
+    pub origin: MenuOrigin,
+    pub show_playlists: bool,
+}
+
+pub enum ModalKind {
+    NewPlaylist { tracks: Vec<usize> },
+    RenamePlaylist(usize),
+    DeletePlaylist(usize),
+}
+
+pub struct Modal {
+    pub kind: ModalKind,
+    pub input: TextInput,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub enum SleepTimer {
+    At(Instant),
+    EndOfTrack,
+}
+
+pub struct NowPlaying {
+    pub track: usize,
+    pub counted: bool,
+}
+
+pub struct Aurora {
+    pub focus: FocusHandle,
+    pub library: Library,
+    pub st: PersistedState,
+    pub queue: Queue,
+    pub engine: AudioEngine,
+    pub spectrum: Spectrum,
+    pub lyrics: Option<(PathBuf, Lyrics)>,
+    pub lyrics_scroll: UniformListScrollHandle,
+    pub last_lyric_line: Option<usize>,
+    media: Option<SystemMedia>,
+    media_synced: Instant,
+
+    pub page: Page,
+    pub history: Vec<Page>,
+    pub search: TextInput,
+    pub sort: (SortKey, bool),
+    pub rows: Vec<usize>,
+    pub grid: Vec<usize>,
+    rows_key: Option<(Page, String, SortKey, bool, usize)>,
+    pub list_scroll: UniformListScrollHandle,
+    pub selected: Option<usize>,
+
+    pub now: Option<NowPlaying>,
+    pub scan: Option<Arc<ScanProgress>>,
+    pub drag: Option<Drag>,
+    pub seek_preview: Option<f32>,
+    pub seek_slot: BoundsSlot,
+    pub volume_slot: BoundsSlot,
+    pub eq_slots: Vec<BoundsSlot>,
+    pub preamp_slot: BoundsSlot,
+    pub hover_bar: bool,
+
+    pub menu: Option<ContextMenu>,
+    pub modal: Option<Modal>,
+    pub popover: Option<Popover>,
+    pub sleep: Option<SleepTimer>,
+    pub toast: Option<(String, Instant)>,
+
+    pub accent: Hsla,
+    pub target_accent: Hsla,
+    window_title: String,
+    dirty: bool,
+    last_save: Instant,
+    failures: usize,
+    _tick: Task<()>,
+}
+
+impl Aurora {
+    pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let st = PersistedState::load();
+        let mut engine = AudioEngine::new();
+        engine.set_volume(if st.muted { 0.0 } else { st.volume });
+        engine.set_speed(st.speed);
+        engine.params.set_enabled(st.eq_enabled);
+        engine.params.set_preamp(st.eq_preamp);
+        for (i, g) in st.eq_gains.iter().enumerate() {
+            engine.params.set_gain(i, *g);
+        }
+
+        let library = Library::load_cache().unwrap_or_default();
+        let mut queue = Queue::default();
+        queue.shuffle = st.shuffle;
+        queue.repeat = st.repeat;
+        let restored: Vec<usize> = st.last_queue.iter().filter_map(|p| library.by_path.get(p).copied()).collect();
+        if !restored.is_empty() {
+            queue.restore(restored, st.last_index);
+        }
+
+        let tick = cx.spawn(async move |this, cx| {
+            loop {
+                cx.background_executor().timer(Duration::from_millis(33)).await;
+                if this.update(cx, |app, cx| app.tick(cx)).is_err() {
+                    break;
+                }
+            }
+        });
+
+        let focus = cx.focus_handle();
+        window.focus(&focus, cx);
+        let accent = accent_from_rgb(None);
+        let mut app = Self {
+            focus,
+            library,
+            queue,
+            engine,
+            spectrum: Spectrum::new(64),
+            lyrics: None,
+            lyrics_scroll: UniformListScrollHandle::new(),
+            last_lyric_line: None,
+            media: None,
+            media_synced: Instant::now(),
+            page: Page::Songs,
+            history: Vec::new(),
+            search: TextInput::new(cx.focus_handle(), "Buscar músicas, artistas, álbuns…"),
+            sort: (SortKey::Natural, true),
+            rows: Vec::new(),
+            grid: Vec::new(),
+            rows_key: None,
+            list_scroll: UniformListScrollHandle::new(),
+            selected: None,
+            now: None,
+            scan: None,
+            drag: None,
+            seek_preview: None,
+            seek_slot: Default::default(),
+            volume_slot: Default::default(),
+            eq_slots: (0..EQ_BANDS).map(|_| BoundsSlot::default()).collect(),
+            preamp_slot: Default::default(),
+            hover_bar: false,
+            menu: None,
+            modal: None,
+            popover: None,
+            sleep: None,
+            toast: None,
+            accent,
+            target_accent: accent,
+            window_title: String::new(),
+            dirty: false,
+            last_save: Instant::now(),
+            failures: 0,
+            st,
+            _tick: tick,
+        };
+
+        app.media = SystemMedia::new(platform_hwnd(window));
+        if let Some(err) = app.engine.device_error.clone() {
+            app.notify_toast(format!("Sem saída de áudio: {err}"));
+        }
+
+        // Retoma a última faixa (pausada, na mesma posição).
+        if let Some(idx) = app.queue.current() {
+            let pos = Duration::from_millis(app.st.last_position_ms);
+            app.start_track(idx, pos, true, cx);
+        }
+        cx.on_app_quit(|app, _| {
+            app.persist();
+            async {}
+        })
+        .detach();
+
+        if !app.st.folders.is_empty() {
+            app.start_scan(cx);
+        }
+        app
+    }
+
+    pub fn theme(&self) -> Theme {
+        Theme::new(self.accent)
+    }
+
+    pub fn track(&self, idx: usize) -> Option<&Track> {
+        self.library.tracks.get(idx)
+    }
+
+    pub fn current_track(&self) -> Option<&Track> {
+        self.now.as_ref().and_then(|n| self.library.tracks.get(n.track))
+    }
+
+    pub fn is_playing(&self) -> bool {
+        self.engine.is_loaded() && !self.engine.is_paused()
+    }
+
+    pub fn position_ms(&self) -> u64 {
+        self.engine.position().as_millis() as u64
+    }
+
+    pub fn is_favorite(&self, idx: usize) -> bool {
+        self.track(idx).is_some_and(|t| self.st.favorites.contains(&t.path))
+    }
+
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
+    pub fn notify_toast(&mut self, msg: impl Into<String>) {
+        self.toast = Some((msg.into(), Instant::now()));
+    }
+
+    fn persist(&mut self) {
+        self.st.last_queue = self.queue.items.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        self.st.last_index = self.queue.pos;
+        self.st.last_position_ms = if self.engine.is_loaded() { self.position_ms() } else { 0 };
+        self.st.shuffle = self.queue.shuffle;
+        self.st.repeat = self.queue.repeat;
+        self.st.save();
+        self.dirty = false;
+        self.last_save = Instant::now();
+    }
+
+    // ───────────────────────────── navegação ─────────────────────────────
+
+    pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
+        if self.page != page {
+            self.history.push(self.page);
+            if self.history.len() > 50 {
+                self.history.remove(0);
+            }
+            self.page = page;
+            self.list_scroll = UniformListScrollHandle::new();
+            self.selected = None;
+            self.menu = None;
+        }
+        cx.notify();
+    }
+
+    pub fn go_back(&mut self, cx: &mut Context<Self>) {
+        if let Some(prev) = self.history.pop() {
+            self.page = prev;
+            self.list_scroll = UniformListScrollHandle::new();
+            cx.notify();
+        }
+    }
+
+    /// Recalcula as linhas visíveis (faixas ou itens da grade) para a página atual.
+    pub fn refresh_rows(&mut self) {
+        let key = (
+            self.page,
+            self.search.text.clone(),
+            self.sort.0,
+            self.sort.1,
+            self.library.tracks.len() ^ self.st.playlists.len() << 32 ^ self.st.favorites.len() << 48,
+        );
+        if self.rows_key.as_ref() == Some(&key) {
+            return;
+        }
+        let query = fold(self.search.text.trim());
+        let terms: Vec<&str> = query.split_whitespace().collect();
+        let matches = |t: &Track| terms.iter().all(|term| t.search_key.contains(term));
+        let lib = &self.library;
+
+        let base: Vec<usize> = match self.page {
+            Page::Songs => (0..lib.tracks.len()).collect(),
+            Page::Favorites => {
+                (0..lib.tracks.len()).filter(|&i| self.st.favorites.contains(&lib.tracks[i].path)).collect()
+            }
+            Page::Recent => self.st.recent.iter().filter_map(|p| lib.by_path.get(p).copied()).collect(),
+            Page::MostPlayed => {
+                let mut v: Vec<(usize, u32)> =
+                    self.st.play_counts.iter().filter_map(|(p, c)| lib.by_path.get(p).map(|&i| (i, *c))).collect();
+                v.sort_by(|a, b| b.1.cmp(&a.1));
+                v.into_iter().take(100).map(|(i, _)| i).collect()
+            }
+            Page::Album(a) => lib.albums.get(a).map(|a| a.tracks.clone()).unwrap_or_default(),
+            Page::Artist(a) => lib.artists.get(a).map(|a| a.tracks.clone()).unwrap_or_default(),
+            Page::Genre(g) => lib.genres.get(g).map(|g| g.tracks.clone()).unwrap_or_default(),
+            Page::Playlist(p) => self
+                .st
+                .playlists
+                .get(p)
+                .map(|pl| pl.tracks.iter().filter_map(|path| lib.by_path.get(path).copied()).collect())
+                .unwrap_or_default(),
+            _ => Vec::new(),
+        };
+        let mut rows: Vec<usize> =
+            if terms.is_empty() { base } else { base.into_iter().filter(|&i| matches(&lib.tracks[i])).collect() };
+
+        let (key_sort, asc) = self.sort;
+        if key_sort != SortKey::Natural {
+            let cmp_str = |a: &str, b: &str| fold(a).cmp(&fold(b));
+            rows.sort_by(|&a, &b| {
+                let (ta, tb) = (&lib.tracks[a], &lib.tracks[b]);
+                let ord = match key_sort {
+                    SortKey::Title => cmp_str(&ta.title, &tb.title),
+                    SortKey::Artist => cmp_str(ta.display_artist(), tb.display_artist()),
+                    SortKey::Album => cmp_str(&ta.album, &tb.album).then(ta.track_no.cmp(&tb.track_no)),
+                    SortKey::Duration => ta.duration_ms.cmp(&tb.duration_ms),
+                    SortKey::Plays => {
+                        let pa = self.st.play_counts.get(&ta.path).copied().unwrap_or(0);
+                        let pb = self.st.play_counts.get(&tb.path).copied().unwrap_or(0);
+                        pa.cmp(&pb)
+                    }
+                    SortKey::Natural => std::cmp::Ordering::Equal,
+                };
+                if asc { ord } else { ord.reverse() }
+            });
+        }
+        self.rows = rows;
+
+        self.grid = match self.page {
+            Page::Albums => (0..lib.albums.len())
+                .filter(|&i| {
+                    let a = &lib.albums[i];
+                    let hay = fold(&format!("{} {}", a.title, a.artist));
+                    terms.iter().all(|t| hay.contains(t))
+                })
+                .collect(),
+            Page::Artists => (0..lib.artists.len())
+                .filter(|&i| terms.iter().all(|t| fold(&lib.artists[i].name).contains(t)))
+                .collect(),
+            Page::Genres => {
+                (0..lib.genres.len()).filter(|&i| terms.iter().all(|t| fold(&lib.genres[i].name).contains(t))).collect()
+            }
+            _ => Vec::new(),
+        };
+        self.rows_key = Some(key);
+    }
+
+    pub fn invalidate_rows(&mut self) {
+        self.rows_key = None;
+    }
+
+    pub fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
+        self.sort = if self.sort.0 == key {
+            if self.sort.1 { (key, false) } else { (SortKey::Natural, true) }
+        } else {
+            (key, true)
+        };
+        self.invalidate_rows();
+        cx.notify();
+    }
+
+    // ───────────────────────────── reprodução ─────────────────────────────
+
+    /// Toca a lista `items` começando no item `start`.
+    pub fn play_list(&mut self, items: Vec<usize>, start: usize, cx: &mut Context<Self>) {
+        if items.is_empty() {
+            return;
+        }
+        self.queue.set(items, start);
+        if let Some(idx) = self.queue.current() {
+            self.start_track(idx, Duration::ZERO, false, cx);
+        }
+    }
+
+    pub fn play_shuffled(&mut self, items: Vec<usize>, cx: &mut Context<Self>) {
+        if items.is_empty() {
+            return;
+        }
+        let start = rand::random_range(0..items.len());
+        self.queue.shuffle = true;
+        self.queue.set(items, start);
+        self.st.shuffle = true;
+        if let Some(idx) = self.queue.current() {
+            self.start_track(idx, Duration::ZERO, false, cx);
+        }
+    }
+
+    pub fn start_track(&mut self, idx: usize, start: Duration, paused: bool, cx: &mut Context<Self>) {
+        let Some(track) = self.library.tracks.get(idx).cloned() else { return };
+        self.engine.params.set_track_gain_db(if self.st.replay_gain { track.replay_gain_db } else { None });
+        match self.engine.load(&track.path, start, paused) {
+            Ok(()) => {
+                self.failures = 0;
+                self.now = Some(NowPlaying { track: idx, counted: false });
+                if self.st.dynamic_accent {
+                    self.target_accent = accent_from_rgb(track.accent);
+                }
+                if !paused {
+                    self.st.push_recent(&track.path);
+                }
+                self.last_lyric_line = None;
+                self.load_lyrics(track.path.clone(), cx);
+                if let Some(media) = &mut self.media {
+                    media.set_metadata(
+                        &track.title,
+                        track.display_artist(),
+                        track.display_album(),
+                        track.cover.as_deref(),
+                        Duration::from_millis(track.duration_ms),
+                    );
+                    media.set_playback(Some(!paused), start);
+                }
+                self.invalidate_rows();
+                self.mark_dirty();
+            }
+            Err(err) => {
+                log::error!("{err:#}");
+                self.notify_toast(format!("Não foi possível tocar “{}”: {err}", track.title));
+                self.failures += 1;
+                if self.failures < 5
+                    && !paused
+                    && let Some(next) = self.queue.next(true)
+                {
+                    self.start_track(next, Duration::ZERO, false, cx);
+                }
+            }
+        }
+        cx.notify();
+    }
+
+    fn load_lyrics(&mut self, path: PathBuf, cx: &mut Context<Self>) {
+        if self.lyrics.as_ref().is_some_and(|(p, _)| *p == path) {
+            return;
+        }
+        self.lyrics = None;
+        let task = cx.background_executor().spawn({
+            let path = path.clone();
+            async move { lyrics::load(&path) }
+        });
+        cx.spawn(async move |this, cx| {
+            let lyrics = task.await;
+            let _ = this.update(cx, |app, cx| {
+                if app.current_track().is_some_and(|t| t.path == path) {
+                    app.lyrics = Some((path, lyrics));
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
+    }
+
+    pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if self.engine.is_loaded() {
+            if self.engine.is_paused() {
+                self.engine.play();
+            } else {
+                self.engine.pause();
+            }
+            self.sync_media_playback();
+        } else if let Some(idx) = self.queue.current() {
+            self.start_track(idx, Duration::ZERO, false, cx);
+        } else {
+            self.refresh_rows();
+            let rows = if self.rows.is_empty() { (0..self.library.tracks.len()).collect() } else { self.rows.clone() };
+            self.play_list(rows, 0, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn next(&mut self, cx: &mut Context<Self>) {
+        match self.queue.next(true) {
+            Some(idx) => self.start_track(idx, Duration::ZERO, false, cx),
+            None => self.stop(cx),
+        }
+    }
+
+    pub fn previous(&mut self, cx: &mut Context<Self>) {
+        if self.engine.is_loaded() && self.position_ms() > 3000 {
+            self.engine.seek(Duration::ZERO);
+        } else if let Some(idx) = self.queue.prev() {
+            self.start_track(idx, Duration::ZERO, false, cx);
+        }
+        cx.notify();
+    }
+
+    pub fn stop(&mut self, cx: &mut Context<Self>) {
+        self.engine.stop();
+        if let Some(media) = &mut self.media {
+            media.set_playback(None, Duration::ZERO);
+        }
+        cx.notify();
+    }
+
+    pub fn seek_to_fraction(&mut self, f: f32) {
+        if let Some(t) = self.current_track() {
+            let ms = (t.duration_ms as f32 * f.clamp(0.0, 1.0)) as u64;
+            self.engine.seek(Duration::from_millis(ms));
+            self.sync_media_playback();
+        }
+    }
+
+    pub fn seek_by(&mut self, secs: f64) {
+        if !self.engine.is_loaded() {
+            return;
+        }
+        let pos = self.position_ms() as f64 / 1000.0 + secs;
+        let max = self.current_track().map_or(f64::MAX, |t| t.duration_ms as f64 / 1000.0 - 0.5);
+        self.engine.seek(Duration::from_secs_f64(pos.clamp(0.0, max.max(0.0))));
+        self.sync_media_playback();
+    }
+
+    pub fn set_volume(&mut self, v: f32) {
+        self.st.volume = v.clamp(0.0, 1.0);
+        self.st.muted = false;
+        self.engine.set_volume(self.st.volume);
+        self.mark_dirty();
+    }
+
+    pub fn toggle_mute(&mut self) {
+        self.st.muted = !self.st.muted;
+        self.engine.set_volume(if self.st.muted { 0.0 } else { self.st.volume });
+        self.mark_dirty();
+    }
+
+    pub fn set_speed(&mut self, speed: f32) {
+        self.st.speed = speed;
+        self.engine.set_speed(speed);
+        self.mark_dirty();
+    }
+
+    pub fn toggle_shuffle(&mut self) {
+        let on = !self.queue.shuffle;
+        self.queue.set_shuffle(on);
+        self.st.shuffle = on;
+        self.mark_dirty();
+    }
+
+    pub fn cycle_repeat(&mut self) {
+        self.queue.repeat = self.queue.repeat.cycle();
+        self.st.repeat = self.queue.repeat;
+        self.mark_dirty();
+    }
+
+    pub fn toggle_favorite(&mut self, idx: usize) {
+        if let Some(path) = self.track(idx).map(|t| t.path.clone()) {
+            if !self.st.favorites.remove(&path) {
+                self.st.favorites.insert(path);
+            }
+            self.invalidate_rows();
+            self.mark_dirty();
+        }
+    }
+
+    fn sync_media_playback(&mut self) {
+        let playing = if self.engine.is_loaded() { Some(!self.engine.is_paused()) } else { None };
+        let pos = self.engine.position();
+        if let Some(media) = &mut self.media {
+            media.set_playback(playing, pos);
+        }
+    }
+
+    fn on_track_end(&mut self, cx: &mut Context<Self>) {
+        if self.sleep == Some(SleepTimer::EndOfTrack) {
+            self.sleep = None;
+            self.stop(cx);
+            self.notify_toast("Timer de sono: reprodução encerrada");
+            return;
+        }
+        match self.queue.next(false) {
+            Some(idx) => self.start_track(idx, Duration::ZERO, false, cx),
+            None => {
+                self.engine.stop();
+                self.sync_media_playback();
+            }
+        }
+    }
+
+    // ───────────────────────────── fila ─────────────────────────────
+
+    pub fn add_to_queue(&mut self, tracks: Vec<usize>, next: bool) {
+        let n = tracks.len();
+        if next {
+            for t in tracks.into_iter().rev() {
+                self.queue.play_next(t);
+            }
+        } else {
+            self.queue.append(tracks);
+        }
+        self.notify_toast(if next {
+            format!("{} vai tocar em seguida", widgets::plural(n, "faixa", "faixas"))
+        } else {
+            format!("{} adicionada(s) à fila", widgets::plural(n, "faixa", "faixas"))
+        });
+        self.mark_dirty();
+    }
+
+    // ───────────────────────────── playlists ─────────────────────────────
+
+    pub fn create_playlist(&mut self, name: String, tracks: Vec<usize>, cx: &mut Context<Self>) {
+        let name = if name.trim().is_empty() {
+            format!("Playlist {}", self.st.playlists.len() + 1)
+        } else {
+            name.trim().to_string()
+        };
+        let paths = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        self.st.playlists.push(Playlist { name: name.clone(), tracks: paths });
+        self.notify_toast(format!("Playlist “{name}” criada"));
+        self.mark_dirty();
+        self.invalidate_rows();
+        let idx = self.st.playlists.len() - 1;
+        self.navigate(Page::Playlist(idx), cx);
+    }
+
+    pub fn add_to_playlist(&mut self, playlist: usize, tracks: &[usize]) {
+        let paths: Vec<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        if let Some(pl) = self.st.playlists.get_mut(playlist) {
+            let mut added = 0;
+            for p in paths {
+                if !pl.tracks.contains(&p) {
+                    pl.tracks.push(p);
+                    added += 1;
+                }
+            }
+            let msg = format!("{} adicionada(s) a “{}”", widgets::plural(added, "faixa", "faixas"), pl.name);
+            self.notify_toast(msg);
+            self.invalidate_rows();
+            self.mark_dirty();
+        }
+    }
+
+    pub fn remove_from_playlist(&mut self, playlist: usize, track: usize) {
+        let Some(path) = self.track(track).map(|t| t.path.clone()) else { return };
+        if let Some(pl) = self.st.playlists.get_mut(playlist) {
+            pl.tracks.retain(|p| *p != path);
+            self.invalidate_rows();
+            self.mark_dirty();
+        }
+    }
+
+    pub fn move_in_playlist(&mut self, playlist: usize, track: usize, delta: isize) {
+        let Some(path) = self.track(track).map(|t| t.path.clone()) else { return };
+        if let Some(pl) = self.st.playlists.get_mut(playlist)
+            && let Some(i) = pl.tracks.iter().position(|p| *p == path)
+        {
+            let j = i as isize + delta;
+            if j >= 0 && (j as usize) < pl.tracks.len() {
+                pl.tracks.swap(i, j as usize);
+                self.invalidate_rows();
+                self.mark_dirty();
+            }
+        }
+    }
+
+    pub fn delete_playlist(&mut self, playlist: usize, cx: &mut Context<Self>) {
+        if playlist < self.st.playlists.len() {
+            let pl = self.st.playlists.remove(playlist);
+            self.notify_toast(format!("Playlist “{}” excluída", pl.name));
+            // Ajusta páginas que apontam para playlists com índice deslocado.
+            let fix = |p: Page| match p {
+                Page::Playlist(i) if i == playlist => Page::Songs,
+                Page::Playlist(i) if i > playlist => Page::Playlist(i - 1),
+                p => p,
+            };
+            self.page = fix(self.page);
+            self.history = self.history.iter().map(|&p| fix(p)).collect();
+            self.invalidate_rows();
+            self.mark_dirty();
+            cx.notify();
+        }
+    }
+
+    pub fn export_playlist(&mut self, playlist: usize, cx: &mut Context<Self>) {
+        let Some(pl) = self.st.playlists.get(playlist) else { return };
+        let entries: Vec<(PathBuf, String, u64)> = pl
+            .tracks
+            .iter()
+            .map(|p| {
+                let t = self.library.by_path.get(p).map(|&i| &self.library.tracks[i]);
+                let label = t.map_or_else(
+                    || p.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default(),
+                    |t| format!("{} - {}", t.display_artist(), t.title),
+                );
+                (p.clone(), label, t.map_or(0, |t| t.duration_ms))
+            })
+            .collect();
+        let dir = dirs::document_dir().or_else(dirs::home_dir).unwrap_or_default();
+        let name = format!("{}.m3u8", sanitize(&pl.name));
+        let rx = cx.prompt_for_new_path(&dir, Some(&name));
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(path))) = rx.await {
+                let result = state::export_m3u(&path, &entries);
+                let _ = this.update(cx, |app, cx| {
+                    match result {
+                        Ok(()) => app.notify_toast(format!("Exportada para {}", path.display())),
+                        Err(e) => app.notify_toast(format!("Falha ao exportar: {e}")),
+                    }
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    pub fn import_playlist(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: true,
+            prompt: Some("Importar".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |app, cx| {
+                    for path in paths {
+                        match state::import_m3u(&path) {
+                            Ok(tracks) => {
+                                let name =
+                                    path.file_stem().map(|s| s.to_string_lossy().to_string()).unwrap_or_default();
+                                let missing: Vec<PathBuf> =
+                                    tracks.iter().filter(|p| !app.library.by_path.contains_key(*p)).cloned().collect();
+                                app.st.playlists.push(Playlist { name: name.clone(), tracks });
+                                app.notify_toast(format!("Playlist “{name}” importada"));
+                                // Arquivos fora da biblioteca entram nela para poderem tocar.
+                                if !missing.is_empty() {
+                                    app.st.folders.extend(missing);
+                                    app.start_scan(cx);
+                                }
+                            }
+                            Err(e) => app.notify_toast(format!("Falha ao importar: {e}")),
+                        }
+                    }
+                    app.invalidate_rows();
+                    app.mark_dirty();
+                    cx.notify();
+                });
+            }
+        })
+        .detach();
+    }
+
+    // ───────────────────────────── biblioteca ─────────────────────────────
+
+    pub fn prompt_add_folder(&mut self, cx: &mut Context<Self>) {
+        let rx = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: true,
+            multiple: true,
+            prompt: Some("Adicionar à biblioteca".into()),
+        });
+        cx.spawn(async move |this, cx| {
+            if let Ok(Ok(Some(paths))) = rx.await {
+                let _ = this.update(cx, |app, cx| app.add_paths(paths, cx));
+            }
+        })
+        .detach();
+    }
+
+    pub fn add_paths(&mut self, paths: Vec<PathBuf>, cx: &mut Context<Self>) {
+        let mut added = 0;
+        for p in paths {
+            let covered = self.st.folders.iter().any(|f| p.starts_with(f));
+            if !covered && (p.is_dir() || library::is_audio(&p)) {
+                self.st.folders.retain(|f| !f.starts_with(&p));
+                self.st.folders.push(p);
+                added += 1;
+            }
+        }
+        if added > 0 {
+            self.mark_dirty();
+            self.start_scan(cx);
+        } else {
+            self.notify_toast("Esses itens já fazem parte da biblioteca");
+        }
+        cx.notify();
+    }
+
+    pub fn remove_folder(&mut self, i: usize, cx: &mut Context<Self>) {
+        if i < self.st.folders.len() {
+            self.st.folders.remove(i);
+            self.mark_dirty();
+            self.start_scan(cx);
+        }
+    }
+
+    pub fn start_scan(&mut self, cx: &mut Context<Self>) {
+        if let Some(old) = self.scan.take() {
+            old.cancel.store(true, Ordering::Relaxed);
+        }
+        let folders = self.st.folders.clone();
+        let previous: HashMap<PathBuf, Track> =
+            self.library.tracks.iter().map(|t| (t.path.clone(), t.clone())).collect();
+        let progress = Arc::new(ScanProgress::default());
+        self.scan = Some(progress.clone());
+        let task = cx.background_executor().spawn({
+            let progress = progress.clone();
+            async move {
+                let tracks = library::scan(&folders, &previous, progress.clone());
+                if progress.cancel.load(Ordering::Relaxed) {
+                    return None;
+                }
+                let lib = Library::from_tracks(tracks);
+                lib.save_cache();
+                Some(lib)
+            }
+        });
+        cx.spawn(async move |this, cx| {
+            if let Some(lib) = task.await {
+                let _ = this.update(cx, |app, cx| {
+                    if app.scan.as_ref().is_some_and(|p| Arc::ptr_eq(p, &progress)) {
+                        app.scan = None;
+                        app.replace_library(lib, cx);
+                    }
+                });
+            }
+        })
+        .detach();
+        cx.notify();
+    }
+
+    fn replace_library(&mut self, lib: Library, cx: &mut Context<Self>) {
+        let old_paths: Vec<PathBuf> = self.library.tracks.iter().map(|t| t.path.clone()).collect();
+        let map = |i: usize| old_paths.get(i).and_then(|p| lib.by_path.get(p).copied());
+        let had_queue = !self.queue.items.is_empty();
+        self.queue.remap(map);
+        if !had_queue && self.queue.items.is_empty() {
+            let restored: Vec<usize> = self.st.last_queue.iter().filter_map(|p| lib.by_path.get(p).copied()).collect();
+            if !restored.is_empty() {
+                self.queue.restore(restored, self.st.last_index);
+            }
+        }
+        self.selected = self.selected.and_then(map);
+        let now = self.now.take().and_then(|n| map(n.track).map(|t| NowPlaying { track: t, counted: n.counted }));
+        self.now = now;
+        // Páginas de álbum/artista/gênero apontam para índices que mudaram.
+        let reset = |p: Page| match p {
+            Page::Album(_) => Page::Albums,
+            Page::Artist(_) => Page::Artists,
+            Page::Genre(_) => Page::Genres,
+            p => p,
+        };
+        self.page = reset(self.page);
+        self.history = self.history.iter().map(|&p| reset(p)).collect();
+        let n = lib.tracks.len();
+        self.library = lib;
+        self.invalidate_rows();
+        self.notify_toast(format!("Biblioteca atualizada · {}", widgets::plural(n, "faixa", "faixas")));
+
+        if self.now.is_none()
+            && !self.engine.is_loaded()
+            && let Some(idx) = self.queue.current()
+        {
+            let pos = Duration::from_millis(self.st.last_position_ms);
+            self.start_track(idx, pos, true, cx);
+        }
+        cx.notify();
+    }
+
+    // ───────────────────────────── equalizador ─────────────────────────────
+
+    pub fn set_eq_enabled(&mut self, on: bool) {
+        self.st.eq_enabled = on;
+        self.engine.params.set_enabled(on);
+        self.mark_dirty();
+    }
+
+    pub fn set_eq_gain(&mut self, band: usize, db: f32) {
+        let db = (db * 2.0).round() / 2.0;
+        if band < EQ_BANDS {
+            self.st.eq_gains[band] = db;
+            self.engine.params.set_gain(band, db);
+            self.st.eq_preset = "Personalizado".into();
+            if !self.st.eq_enabled {
+                self.set_eq_enabled(true);
+            }
+            self.mark_dirty();
+        }
+    }
+
+    pub fn set_preamp(&mut self, db: f32) {
+        let db = (db * 2.0).round() / 2.0;
+        self.st.eq_preamp = db;
+        self.engine.params.set_preamp(db);
+        self.mark_dirty();
+    }
+
+    pub fn apply_preset(&mut self, name: &str) {
+        if let Some((n, gains)) = EQ_PRESETS.iter().find(|(n, _)| *n == name) {
+            for (i, g) in gains.iter().enumerate() {
+                self.st.eq_gains[i] = *g;
+                self.engine.params.set_gain(i, *g);
+            }
+            // Evita clipping: compensa o maior reforço com pré-amplificação negativa.
+            let max = gains.iter().copied().fold(0.0f32, f32::max);
+            self.set_preamp(-(max * 0.5).round());
+            self.st.eq_preset = n.to_string();
+            self.set_eq_enabled(true);
+        }
+    }
+
+    // ───────────────────────────── ciclo ─────────────────────────────
+
+    fn tick(&mut self, cx: &mut Context<Self>) {
+        let mut changed = false;
+
+        if self.engine.take_finished() {
+            self.on_track_end(cx);
+            changed = true;
+        }
+
+        let commands = self.media.as_ref().map(|m| m.poll()).unwrap_or_default();
+        for cmd in commands {
+            changed = true;
+            match cmd {
+                MediaCommand::Play => {
+                    if !self.is_playing() {
+                        self.toggle_play(cx)
+                    }
+                }
+                MediaCommand::Pause => {
+                    if self.is_playing() {
+                        self.toggle_play(cx)
+                    }
+                }
+                MediaCommand::Toggle => self.toggle_play(cx),
+                MediaCommand::Next => self.next(cx),
+                MediaCommand::Previous => self.previous(cx),
+                MediaCommand::Stop => self.stop(cx),
+                MediaCommand::SeekBy(s) => self.seek_by(s),
+                MediaCommand::SetPosition(p) => {
+                    self.engine.seek(p);
+                    self.sync_media_playback();
+                }
+                MediaCommand::SetVolume(v) => self.set_volume(v as f32),
+            }
+        }
+
+        if let Some(SleepTimer::At(at)) = self.sleep
+            && Instant::now() >= at
+        {
+            self.sleep = None;
+            self.engine.pause();
+            self.sync_media_playback();
+            self.notify_toast("Timer de sono: reprodução pausada");
+            changed = true;
+        }
+
+        let playing = self.is_playing();
+        if playing {
+            let pos = self.position_ms();
+            let duration = self.current_track().map_or(0, |t| t.duration_ms);
+            if let Some(now) = &mut self.now
+                && !now.counted
+                && (pos > 30_000 || (duration > 0 && pos * 2 > duration))
+            {
+                now.counted = true;
+                let path = self.library.tracks[now.track].path.clone();
+                *self.st.play_counts.entry(path).or_insert(0) += 1;
+                self.mark_dirty();
+            }
+            if self.media_synced.elapsed() > Duration::from_secs(5) {
+                self.media_synced = Instant::now();
+                self.sync_media_playback();
+            }
+        }
+
+        let viz_visible = self.page == Page::NowPlaying || self.engine.is_loaded();
+        if viz_visible {
+            self.spectrum.update(&self.engine.analyzer, playing);
+        }
+
+        if !theme::close(self.accent, self.target_accent) {
+            self.accent = lerp_hsla(self.accent, self.target_accent, 0.08);
+            changed = true;
+        }
+
+        if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) {
+            self.toast = None;
+            changed = true;
+        }
+
+        if self.dirty && self.last_save.elapsed() > Duration::from_secs(3) {
+            self.persist();
+        }
+
+        if playing || changed || self.scan.is_some() || self.spectrum.peak > 0.001 {
+            cx.notify();
+        }
+    }
+}
+
+fn sanitize(name: &str) -> String {
+    name.chars().map(|c| if c.is_alphanumeric() || " -_".contains(c) { c } else { '_' }).collect()
+}
+
+#[cfg(target_os = "windows")]
+fn platform_hwnd(window: &Window) -> Option<*mut std::ffi::c_void> {
+    use raw_window_handle::{HasWindowHandle, RawWindowHandle};
+    match HasWindowHandle::window_handle(window).ok()?.as_raw() {
+        RawWindowHandle::Win32(h) => Some(h.hwnd.get() as *mut std::ffi::c_void),
+        _ => None,
+    }
+}
+
+#[cfg(not(target_os = "windows"))]
+fn platform_hwnd(_window: &Window) -> Option<*mut std::ffi::c_void> {
+    None
+}
+
+pub fn open_window(cx: &mut App) {
+    use gpui::{
+        Bounds, TitlebarOptions, WindowBackgroundAppearance, WindowBounds, WindowDecorations, WindowOptions, point, px,
+        size,
+    };
+
+    let background = if cfg!(target_os = "windows") {
+        WindowBackgroundAppearance::MicaAltBackdrop
+    } else {
+        WindowBackgroundAppearance::Blurred
+    };
+    let options = WindowOptions {
+        window_bounds: Some(WindowBounds::Windowed(Bounds::centered(None, size(px(1320.0), px(840.0)), cx))),
+        titlebar: Some(TitlebarOptions {
+            title: Some("Aurora".into()),
+            appears_transparent: true,
+            traffic_light_position: Some(point(px(18.0), px(20.0))),
+        }),
+        window_background: background,
+        app_owns_titlebar_drag: cfg!(target_os = "macos"),
+        window_min_size: Some(size(px(980.0), px(640.0))),
+        window_decorations: cfg!(target_os = "linux").then_some(WindowDecorations::Server),
+        app_id: Some(crate::paths::APP_ID.to_string()),
+        ..Default::default()
+    };
+    let opening = cx.open_window(options, |window, cx| cx.new(|cx| Aurora::new(window, cx)));
+    cx.spawn(async move |cx| match opening.await {
+        Ok(handle) => {
+            cx.update(|cx| cx.activate(true));
+            if let Err(err) = handle.update(cx, |_: &mut Aurora, window, _| window.activate_window()) {
+                log::warn!("não foi possível ativar a janela: {err:#}");
+            }
+        }
+        Err(err) => {
+            log::error!("não foi possível abrir a janela: {err:#}");
+            cx.update(|cx| cx.quit());
+        }
+    })
+    .detach();
+}

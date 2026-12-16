@@ -1,0 +1,104 @@
+name: Executáveis
+
+# Não roda a cada commit: só manualmente (Actions → "Run workflow")
+# ou ao publicar uma tag de versão (ex.: git tag v0.1.0 && git push --tags).
+on:
+  workflow_dispatch:
+  push:
+    tags: ["v*"]
+
+permissions:
+  contents: write
+
+jobs:
+  macos:
+    name: macOS (Universal · Apple Silicon + Intel)
+    runs-on: macos-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: aarch64-apple-darwin,x86_64-apple-darwin
+      - uses: Swatinem/rust-cache@v2
+      - name: Testes
+        run: cargo test --lib
+      - name: Build (arm64 + x86_64)
+        run: |
+          cargo build --release --target aarch64-apple-darwin
+          cargo build --release --target x86_64-apple-darwin
+      - name: Montar Aurora.app (binário universal)
+        run: |
+          APP=dist/Aurora.app
+          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
+          lipo -create \
+            target/aarch64-apple-darwin/release/aurora-player \
+            target/x86_64-apple-darwin/release/aurora-player \
+            -output "$APP/Contents/MacOS/aurora-player"
+          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
+          codesign --force --deep --sign - "$APP"
+          cd dist && ditto -c -k --keepParent Aurora.app Aurora-macOS-universal.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aurora-macOS
+          path: dist/Aurora-macOS-universal.zip
+      - name: Anexar à release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Aurora-macOS-universal.zip
+
+  windows:
+    name: Windows (x64)
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo test --lib
+      - run: cargo build --release
+      - name: Empacotar
+        shell: pwsh
+        run: |
+          New-Item -ItemType Directory -Force dist | Out-Null
+          Copy-Item target/release/aurora-player.exe dist/Aurora.exe
+          Compress-Archive -Path dist/Aurora.exe -DestinationPath dist/Aurora-Windows-x64.zip
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aurora-Windows
+          path: dist/Aurora-Windows-x64.zip
+      - name: Anexar à release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Aurora-Windows-x64.zip
+
+  linux:
+    name: Linux (x64)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Dependências do sistema
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libvulkan-dev libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev libdbus-1-dev pkg-config
+      - run: cargo test --lib
+      - run: cargo build --release
+      - name: Empacotar
+        run: |
+          mkdir -p dist/aurora
+          cp target/release/aurora-player dist/aurora/
+          cp packaging/linux/aurora-player.desktop dist/aurora/
+          tar -C dist -czf dist/Aurora-Linux-x64.tar.gz aurora
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Aurora-Linux
+          path: dist/Aurora-Linux-x64.tar.gz
+      - name: Anexar à release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: dist/Aurora-Linux-x64.tar.gz

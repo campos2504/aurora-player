@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Aurora
+Comment=Player de música universal
+Exec=aurora-player
+Terminal=false
+Categories=AudioVideo;Audio;Player;
+StartupWMClass=aurora-player
