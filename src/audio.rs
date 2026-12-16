@@ -128,7 +128,7 @@ pub struct AudioEngine {
 
 impl AudioEngine {
     pub fn new() -> Self {
-        let (sink, decks, device_error) = match DeviceSinkBuilder::open_default_sink() {
+        let (sink, decks, device_error) = match open_output() {
             Ok(mut sink) => {
                 sink.log_on_drop(false);
                 let decks = (0..2)
@@ -370,6 +370,29 @@ impl AudioEngine {
 impl Default for AudioEngine {
     fn default() -> Self {
         Self::new()
+    }
+}
+
+/// Abre a saída padrão respeitando a faixa de buffer que o dispositivo aceita.
+/// O rodio pede ~50 ms (2048 quadros a 44,1 kHz), mas alguns DACs/caixas USB só aceitam
+/// até 1024 — nesse caso a abertura falharia em todos os dispositivos.
+fn open_output() -> Result<MixerDeviceSink, rodio::DeviceSinkError> {
+    use rodio::cpal::traits::{DeviceTrait, HostTrait};
+    use rodio::cpal::{BufferSize, SupportedBufferSize};
+
+    let attempt = |buffer: Option<BufferSize>| -> Option<MixerDeviceSink> {
+        let device = rodio::cpal::default_host().default_output_device()?;
+        let range = device.default_output_config().ok().map(|c| *c.buffer_size());
+        let preferred = buffer.unwrap_or(match range {
+            Some(SupportedBufferSize::Range { min, max }) => BufferSize::Fixed(2048u32.clamp(min, max)),
+            _ => BufferSize::Default,
+        });
+        DeviceSinkBuilder::from_device(device).ok()?.with_buffer_size(preferred).open_stream().ok()
+    };
+    let attempt = || attempt(None).or_else(|| attempt(Some(BufferSize::Default)));
+    match attempt() {
+        Some(sink) => Ok(sink),
+        None => DeviceSinkBuilder::open_default_sink(),
     }
 }
 
