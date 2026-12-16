@@ -11,8 +11,8 @@ use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, App, Context, Entity, Focusable, FontWeight, KeyBinding, MouseButton, PathPromptOptions, SharedString,
-    Subscription, Window, actions, div, prelude::*, px,
+    AnyElement, App, Context, Div, Entity, Focusable, FontWeight, KeyBinding, MouseButton, PathPromptOptions,
+    SharedString, Subscription, Window, actions, div, prelude::*, px,
 };
 
 use super::input::{InputStyle, TextInput, TextInputEvent, key};
@@ -136,14 +136,14 @@ impl Aurora {
         }
         let (_, mut tracks) = self.selected_rows_tracks();
         if tracks.is_empty()
-            && let Some(n) = &self.now
+            && let Some(n) = &self.playback.now
         {
             tracks.push(n.track);
         }
         self.open_tag_editor(tracks, window, cx);
     }
 
-    pub fn open_tag_editor(&mut self, tracks: Vec<usize>, window: &mut Window, cx: &mut Context<Self>) {
+    pub fn open_tag_editor(&mut self, tracks: Vec<TrackIx>, window: &mut Window, cx: &mut Context<Self>) {
         let mut seen = std::collections::HashSet::new();
         let picked: Vec<&Track> =
             tracks.iter().filter_map(|&i| self.track(i)).filter(|t| seen.insert(t.path.clone())).collect();
@@ -156,9 +156,9 @@ impl Aurora {
         let first_cover = picked[0].cover.clone();
         let cue = picked.iter().any(|t| t.is_cue());
         let mixed = picked.iter().any(|t| t.cover != first_cover);
-        self.menu = None;
-        self.popover = None;
-        self.modal = None;
+        self.overlays.menu = None;
+        self.overlays.popover = None;
+        self.overlays.modal = None;
         self.tags.editor = Some(TagEditor {
             paths: paths.clone(),
             fields: Vec::new(),
@@ -290,7 +290,7 @@ impl Aurora {
     /// Arquivos que o motor de áudio pode estar lendo agora.
     fn busy_tag_paths(&self) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = self.current_track().map(|t| t.file_path().to_path_buf()).into_iter().collect();
-        if let Some(Transition::Gapless(i)) = self.transition
+        if let Some(Transition::Gapless(i)) = self.playback.transition
             && let Some(t) = self.track(i)
         {
             v.push(t.file_path().to_path_buf());
@@ -328,7 +328,7 @@ impl Aurora {
             for (path, edit, attempts) in jobs {
                 let r = tagedit::write_tags(&path, &edit);
                 if r.is_ok() {
-                    upserts.push(read_track(&path, crate::watch::mtime(&path), &covers, &mut folder_covers));
+                    upserts.push(read_track(&path, crate::fsutil::mtime_secs(&path), &covers, &mut folder_covers));
                 }
                 results.push((path, edit, attempts, r));
             }
@@ -520,7 +520,7 @@ impl Aurora {
         let Some(ed) = &mut self.tags.editor else { return };
         ed.cover.busy = true;
         ed.status = Some("Baixando a capa…".into());
-        let task = cx.background_executor().spawn(async move { tagedit::download_cover(&url) });
+        let task = cx.background_executor().spawn(async move { crate::online::download_image(&url) });
         cx.spawn(async move |this, cx| {
             let bytes = task.await;
             let _ = this.update(cx, |app, cx| match bytes {
@@ -679,7 +679,7 @@ impl Aurora {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.45))
+            .bg(super::widgets::dim_color())
             .occlude()
             .child(
                 div()
@@ -767,52 +767,13 @@ impl Aurora {
 
     fn render_tag_form(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(ed) = &self.tags.editor else { return div().into_any_element() };
-        let loaded = ed.loaded();
-        let cover_busy = ed.cover.busy;
-        let searching = matches!(ed.auto, Auto::Searching);
-        let preview = ed.cover.preview.clone();
-        let mixed_cover = ed.cover.mixed;
-        let cover_changed = ed.cover.edit != CoverEdit::Keep;
-        let status = ed.status.clone();
         let candidates = match &ed.candidates {
             Candidates::Hidden => None,
             Candidates::Searching => Some(Vec::new()),
             Candidates::Shown(c) => Some(c.clone()),
         };
-
-        let row = || div().flex().gap(px(12.0)).w_full();
-        let fields = if loaded {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(10.0))
-                .flex_1()
-                .min_w_0()
-                .child(row().child(self.render_field(Field::Title, None, theme, window, cx)))
-                .child(row().child(self.render_field(Field::Artist, None, theme, window, cx)).child(self.render_field(
-                    Field::AlbumArtist,
-                    None,
-                    theme,
-                    window,
-                    cx,
-                )))
-                .child(row().child(self.render_field(Field::Album, None, theme, window, cx)))
-                .child(row().child(self.render_field(Field::Genre, None, theme, window, cx)).child(self.render_field(
-                    Field::Year,
-                    Some(84.0),
-                    theme,
-                    window,
-                    cx,
-                )))
-                .child(
-                    row()
-                        .child(self.render_field(Field::Track, Some(70.0), theme, window, cx))
-                        .child(self.render_field(Field::TrackTotal, Some(60.0), theme, window, cx))
-                        .child(self.render_field(Field::Disc, Some(70.0), theme, window, cx))
-                        .child(self.render_field(Field::DiscTotal, Some(60.0), theme, window, cx))
-                        .child(self.render_field(Field::Composer, None, theme, window, cx)),
-                )
-                .child(row().child(self.render_field(Field::Comment, None, theme, window, cx)))
+        let fields = if ed.loaded() {
+            self.render_tag_fields(theme, window, cx)
         } else {
             div()
                 .flex_1()
@@ -824,8 +785,53 @@ impl Aurora {
                 .text_color(theme.text_muted)
                 .child("Lendo as tags…")
         };
+        let side = self.render_tag_cover_side(theme, cx);
+        let picker = candidates.map(|list| render_cover_picker(list, theme, cx));
+        div()
+            .flex()
+            .flex_col()
+            .gap(px(16.0))
+            .min_h_0()
+            .child(
+                div()
+                    .id("tag-body")
+                    .flex()
+                    .flex_col()
+                    .gap(px(14.0))
+                    .min_h_0()
+                    .overflow_y_scroll()
+                    .child(div().flex().gap(px(20.0)).child(side).child(fields))
+                    .children(picker),
+            )
+            .child(self.render_tag_footer(theme, cx))
+            .into_any_element()
+    }
 
-        let cover_box = if mixed_cover {
+    /// Campos do formulário, em linhas (título; artistas; álbum; gênero e ano; números; comentário).
+    fn render_tag_fields(&self, theme: &Theme, window: &Window, cx: &mut Context<Self>) -> Div {
+        let row = || div().flex().gap(px(12.0)).w_full();
+        let mut field = |f: Field, width: Option<f32>| self.render_field(f, width, theme, window, cx);
+        let rows = [
+            row().child(field(Field::Title, None)),
+            row().child(field(Field::Artist, None)).child(field(Field::AlbumArtist, None)),
+            row().child(field(Field::Album, None)),
+            row().child(field(Field::Genre, None)).child(field(Field::Year, Some(84.0))),
+            row()
+                .child(field(Field::Track, Some(70.0)))
+                .child(field(Field::TrackTotal, Some(60.0)))
+                .child(field(Field::Disc, Some(70.0)))
+                .child(field(Field::DiscTotal, Some(60.0)))
+                .child(field(Field::Composer, None)),
+            row().child(field(Field::Comment, None)),
+        ];
+        div().flex().flex_col().gap(px(10.0)).flex_1().min_w_0().children(rows)
+    }
+
+    /// Capa (ou "(várias capas)"), selo "NOVA" e os botões trocar, buscar e remover.
+    fn render_tag_cover_side(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let Some(ed) = &self.tags.editor else { return div() };
+        let cover_changed = ed.cover.edit != CoverEdit::Keep;
+        let cover_box = if ed.cover.mixed {
             div()
                 .size(px(188.0))
                 .rounded(px(14.0))
@@ -843,9 +849,12 @@ impl Aurora {
                 .child("(várias capas)")
                 .into_any_element()
         } else {
-            cover(preview.as_ref(), 188.0, 14.0, theme)
+            cover(ed.cover.preview.as_ref(), 188.0, 14.0, theme)
         };
-        let side = div()
+        let side_button = |id: &'static str, ic: Icon, label: &'static str| {
+            pill_button(id, Some(ic), label, false, theme).w_full().justify_center()
+        };
+        div()
             .flex()
             .flex_col()
             .gap(px(8.0))
@@ -863,145 +872,61 @@ impl Aurora {
                         .bg(theme.accent)
                         .text_size(px(10.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(gpui::hsla(0.0, 0.0, 0.06, 1.0))
+                        .text_color(theme.on_accent)
                         .child("NOVA"),
                 )
             }))
             .child(
-                pill_button("tag-cover-file", Some(Icon::FileUp), "Trocar capa…", false, theme)
-                    .w_full()
-                    .justify_center()
+                side_button("tag-cover-file", Icon::FileUp, "Trocar capa…")
                     .on_click(cx.listener(|this, _, _, cx| this.pick_cover_file(cx))),
             )
             .child(
-                pill_button("tag-cover-web", Some(Icon::Search), "Buscar na internet", false, theme)
-                    .w_full()
-                    .justify_center()
+                side_button("tag-cover-web", Icon::Search, "Buscar na internet")
                     .on_click(cx.listener(|this, _, _, cx| this.search_editor_covers(cx))),
             )
-            .child(
-                pill_button("tag-cover-rm", Some(Icon::Trash), "Remover capa", false, theme)
-                    .w_full()
-                    .justify_center()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        if let Some(ed) = &mut this.tags.editor {
-                            ed.cover = CoverState { preview: None, mixed: false, edit: CoverEdit::Remove, busy: false };
-                        }
-                        cx.notify()
-                    })),
-            );
+            .child(side_button("tag-cover-rm", Icon::Trash, "Remover capa").on_click(cx.listener(|this, _, _, cx| {
+                if let Some(ed) = &mut this.tags.editor {
+                    ed.cover = CoverState { preview: None, mixed: false, edit: CoverEdit::Remove, busy: false };
+                }
+                cx.notify()
+            })))
+    }
 
-        let picker = candidates.map(|list| {
-            let mut grid = div().flex().flex_wrap().gap(px(10.0));
-            if list.is_empty() {
-                grid = grid.child(
-                    div()
-                        .text_size(px(12.0))
-                        .text_color(theme.text_muted)
-                        .child("Buscando capas no iTunes e no MusicBrainz…"),
-                );
-            }
-            for (i, c) in list.into_iter().enumerate() {
-                let hover = theme.accent_alpha(0.7);
-                let url = c.url.clone();
-                grid = grid.child(
-                    div()
-                        .id(("tag-cand", i))
-                        .flex()
-                        .flex_col()
-                        .gap(px(4.0))
-                        .w(px(96.0))
-                        .p(px(4.0))
-                        .rounded(px(10.0))
-                        .border_1()
-                        .border_color(gpui::transparent_black())
-                        .cursor_pointer()
-                        .hover(move |s| s.border_color(hover))
-                        .child(cover(Some(&c.thumb), 86.0, 8.0, theme))
-                        .child(div().truncate().text_size(px(10.0)).text_color(theme.text_muted).child(c.label.clone()))
-                        .child(div().text_size(px(9.0)).text_color(theme.text_faint).child(c.source))
-                        .on_click(cx.listener(move |this, _, _, cx| this.choose_candidate(url.clone(), cx))),
-                );
-            }
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(8.0))
-                .p(px(12.0))
-                .rounded(px(14.0))
-                .bg(theme.glass)
-                .border_1()
-                .border_color(theme.border)
-                .child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .child(
-                            div()
-                                .flex_1()
-                                .text_size(px(12.0))
-                                .font_weight(FontWeight::SEMIBOLD)
-                                .child("Escolha a capa"),
-                        )
-                        .child(icon_button("tag-cand-close", Icon::X, 12.0, theme.text_muted, theme).on_click(
-                            cx.listener(|this, _, _, cx| {
-                                if let Some(ed) = &mut this.tags.editor {
-                                    ed.candidates = Candidates::Hidden;
-                                }
-                                cx.notify()
-                            }),
-                        )),
-                )
-                .child(grid)
-        });
-
-        let footer =
-            div()
-                .flex()
-                .items_center()
-                .gap(px(10.0))
-                .child(
-                    pill_button(
-                        "tag-auto",
-                        Some(Icon::Sparkles),
-                        if searching { "Buscando no MusicBrainz…" } else { "Preencher automaticamente" },
-                        false,
-                        theme,
-                    )
-                    .when(!loaded || searching, |el| el.opacity(0.6))
-                    .on_click(cx.listener(|this, _, _, cx| this.start_autotag(cx))),
-                )
-                .child(div().flex_1().min_w_0().truncate().text_size(px(12.0)).text_color(theme.text_muted).child(
-                    status.unwrap_or_else(|| if cover_busy { "Preparando a capa…".into() } else { String::new() }),
-                ))
-                .child(
-                    pill_button("tag-cancel", None, "Cancelar", false, theme)
-                        .on_click(cx.listener(|this, _, window, cx| this.close_tag_editor(window, cx))),
-                )
-                .child(
-                    pill_button("tag-save", Some(Icon::Check), "Salvar", true, theme)
-                        .when(!loaded || cover_busy, |el| el.opacity(0.6))
-                        .on_click(cx.listener(|this, _, window, cx| this.save_tag_editor(window, cx))),
-                );
-
+    /// Preencher automaticamente, estado, cancelar e salvar.
+    fn render_tag_footer(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let Some(ed) = &self.tags.editor else { return div() };
+        let (loaded, cover_busy) = (ed.loaded(), ed.cover.busy);
+        let searching = matches!(ed.auto, Auto::Searching);
+        let status = ed.status.clone();
         div()
             .flex()
-            .flex_col()
-            .gap(px(16.0))
-            .min_h_0()
+            .items_center()
+            .gap(px(10.0))
             .child(
-                div()
-                    .id("tag-body")
-                    .flex()
-                    .flex_col()
-                    .gap(px(14.0))
-                    .min_h_0()
-                    .overflow_y_scroll()
-                    .child(div().flex().gap(px(20.0)).child(side).child(fields))
-                    .children(picker),
+                pill_button(
+                    "tag-auto",
+                    Some(Icon::Sparkles),
+                    if searching { "Buscando no MusicBrainz…" } else { "Preencher automaticamente" },
+                    false,
+                    theme,
+                )
+                .when(!loaded || searching, |el| el.opacity(0.6))
+                .on_click(cx.listener(|this, _, _, cx| this.start_autotag(cx))),
             )
-            .child(footer)
-            .into_any_element()
+            .child(
+                div().flex_1().min_w_0().truncate().text_size(px(12.0)).text_color(theme.text_muted).child(
+                    status.unwrap_or_else(|| if cover_busy { "Preparando a capa…".into() } else { String::new() }),
+                ),
+            )
+            .child(
+                pill_button("tag-cancel", None, "Cancelar", false, theme)
+                    .on_click(cx.listener(|this, _, window, cx| this.close_tag_editor(window, cx))),
+            )
+            .child(
+                pill_button("tag-save", Some(Icon::Check), "Salvar", true, theme)
+                    .when(!loaded || cover_busy, |el| el.opacity(0.6))
+                    .on_click(cx.listener(|this, _, window, cx| this.save_tag_editor(window, cx))),
+            )
     }
 
     fn render_proposals(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -1094,4 +1019,60 @@ impl Aurora {
             )
             .into_any_element()
     }
+}
+
+/// Capas encontradas na internet para escolher (ou o aviso de que a busca está em andamento).
+fn render_cover_picker(list: Vec<CoverCandidate>, theme: &Theme, cx: &mut Context<Aurora>) -> Div {
+    let mut grid = div().flex().flex_wrap().gap(px(10.0));
+    if list.is_empty() {
+        grid = grid.child(
+            div().text_size(px(12.0)).text_color(theme.text_muted).child("Buscando capas no iTunes e no MusicBrainz…"),
+        );
+    }
+    for (i, c) in list.into_iter().enumerate() {
+        let hover = theme.accent_alpha(0.7);
+        let url = c.url.clone();
+        grid = grid.child(
+            div()
+                .id(("tag-cand", i))
+                .flex()
+                .flex_col()
+                .gap(px(4.0))
+                .w(px(96.0))
+                .p(px(4.0))
+                .rounded(px(10.0))
+                .border_1()
+                .border_color(gpui::transparent_black())
+                .cursor_pointer()
+                .hover(move |s| s.border_color(hover))
+                .child(cover(Some(&c.thumb), 86.0, 8.0, theme))
+                .child(div().truncate().text_size(px(10.0)).text_color(theme.text_muted).child(c.label.clone()))
+                .child(div().text_size(px(9.0)).text_color(theme.text_faint).child(c.source))
+                .on_click(cx.listener(move |this, _, _, cx| this.choose_candidate(url.clone(), cx))),
+        );
+    }
+    div()
+        .flex()
+        .flex_col()
+        .gap(px(8.0))
+        .p(px(12.0))
+        .rounded(px(14.0))
+        .bg(theme.glass)
+        .border_1()
+        .border_color(theme.border)
+        .child(
+            div()
+                .flex()
+                .items_center()
+                .child(div().flex_1().text_size(px(12.0)).font_weight(FontWeight::SEMIBOLD).child("Escolha a capa"))
+                .child(icon_button("tag-cand-close", Icon::X, 12.0, theme.text_muted, theme).on_click(cx.listener(
+                    |this, _, _, cx| {
+                        if let Some(ed) = &mut this.tags.editor {
+                            ed.candidates = Candidates::Hidden;
+                        }
+                        cx.notify()
+                    },
+                ))),
+        )
+        .child(grid)
 }

@@ -1,0 +1,267 @@
+//! As páginas do app e o que cada uma é: tipo de tela, títulos, item da barra lateral,
+//! texto de lista vazia, faixas exibidas e como ela sobrevive a uma biblioteca nova.
+//! Uma página nova entra aqui e no desenho da tela dela.
+
+use super::Aurora;
+use crate::assets::Icon;
+use crate::library_store::Remap;
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Page {
+    Songs,
+    Albums,
+    Artists,
+    Genres,
+    Favorites,
+    Recent,
+    MostPlayed,
+    Queue,
+    NowPlaying,
+    Settings,
+    Album(usize),
+    Artist(usize),
+    Genre(usize),
+    Playlist(usize),
+    Smart(usize),
+    RecentlyAdded,
+    Folders,
+    Folder(usize),
+}
+
+/// Tipo de tela que desenha a página.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PageKind {
+    /// Lista de faixas com cabeçalho (`pages/tracks.rs`).
+    Tracks,
+    /// Grade de álbuns, artistas ou gêneros (`pages/grid.rs`).
+    Grid,
+    /// Árvore de pastas com as faixas da pasta (`folder_view.rs`).
+    Folders,
+    Queue,
+    NowPlaying,
+    Settings,
+}
+
+/// Itens da barra lateral, na ordem: seção "Biblioteca" e seção "Para você".
+pub const LIBRARY_NAV: [Page; 5] = [Page::Songs, Page::Albums, Page::Artists, Page::Genres, Page::Folders];
+pub const FOR_YOU_NAV: [Page; 6] =
+    [Page::NowPlaying, Page::Queue, Page::Favorites, Page::Recent, Page::RecentlyAdded, Page::MostPlayed];
+
+impl Page {
+    pub fn kind(self) -> PageKind {
+        match self {
+            Page::Albums | Page::Artists | Page::Genres => PageKind::Grid,
+            Page::Folders | Page::Folder(_) => PageKind::Folders,
+            Page::Queue => PageKind::Queue,
+            Page::NowPlaying => PageKind::NowPlaying,
+            Page::Settings => PageKind::Settings,
+            Page::Songs
+            | Page::Favorites
+            | Page::Recent
+            | Page::MostPlayed
+            | Page::RecentlyAdded
+            | Page::Album(_)
+            | Page::Artist(_)
+            | Page::Genre(_)
+            | Page::Playlist(_)
+            | Page::Smart(_) => PageKind::Tracks,
+        }
+    }
+
+    /// Mostra uma lista de faixas selecionável (`Aurora::rows`).
+    pub fn is_track_list(self) -> bool {
+        matches!(self.kind(), PageKind::Tracks | PageKind::Folders)
+    }
+
+    /// A busca filtra o conteúdo desta página (senão, buscar leva a "Músicas").
+    pub fn is_searchable(self) -> bool {
+        self.is_track_list() || self.kind() == PageKind::Grid
+    }
+
+    /// Sobretítulo do cabeçalho.
+    pub fn kicker(self) -> &'static str {
+        match self {
+            Page::Songs | Page::RecentlyAdded | Page::Albums | Page::Artists | Page::Genres => "Biblioteca",
+            Page::Favorites => "Coleção",
+            Page::Recent => "Histórico",
+            Page::MostPlayed => "Estatísticas",
+            Page::Smart(_) => "Playlist inteligente",
+            Page::Album(_) => "Álbum",
+            Page::Artist(_) => "Artista",
+            Page::Genre(_) => "Gênero",
+            Page::Playlist(_) => "Playlist",
+            Page::Queue => "Reprodução",
+            Page::Settings => "Aurora",
+            Page::NowPlaying | Page::Folders | Page::Folder(_) => "",
+        }
+    }
+
+    /// Título fixo da página; nas páginas de um item ("—") vale o nome do item.
+    pub fn title(self) -> &'static str {
+        match self {
+            Page::Songs => "Músicas",
+            Page::Favorites => "Favoritas",
+            Page::Recent => "Tocadas recentemente",
+            Page::MostPlayed => "Mais tocadas",
+            Page::RecentlyAdded => "Adicionadas recentemente",
+            Page::Albums => "Álbuns",
+            Page::Artists => "Artistas",
+            Page::Genres => "Gêneros",
+            Page::Queue => "Fila",
+            Page::Settings => "Ajustes",
+            Page::Smart(_) | Page::Album(_) | Page::Artist(_) | Page::Genre(_) | Page::Playlist(_) => "—",
+            Page::NowPlaying | Page::Folders | Page::Folder(_) => "",
+        }
+    }
+
+    /// Item da barra lateral: id do elemento, ícone e rótulo.
+    pub fn nav_entry(self) -> Option<(&'static str, Icon, &'static str)> {
+        Some(match self {
+            Page::Songs => ("nav-songs", Icon::Music, "Músicas"),
+            Page::Albums => ("nav-albums", Icon::Disc, "Álbuns"),
+            Page::Artists => ("nav-artists", Icon::User, "Artistas"),
+            Page::Genres => ("nav-genres", Icon::Tag, "Gêneros"),
+            Page::Folders => ("nav-folders", Icon::Folder, "Pastas"),
+            Page::NowPlaying => ("nav-now", Icon::Sparkles, "Tocando agora"),
+            Page::Queue => ("nav-queue", Icon::Queue, "Fila"),
+            Page::Favorites => ("nav-fav", Icon::Heart, "Favoritas"),
+            Page::Recent => ("nav-recent", Icon::History, "Recentes"),
+            Page::RecentlyAdded => ("nav-added", Icon::Calendar, "Adicionadas"),
+            Page::MostPlayed => ("nav-top", Icon::Trending, "Mais tocadas"),
+            Page::Settings => ("nav-settings", Icon::Sliders, "Ajustes e pastas"),
+            _ => return None,
+        })
+    }
+
+    /// Item da barra lateral que fica marcado nesta página (um álbum marca "Álbuns").
+    pub fn nav_parent(self) -> Page {
+        match self {
+            Page::Album(_) => Page::Albums,
+            Page::Artist(_) => Page::Artists,
+            Page::Genre(_) => Page::Genres,
+            Page::Folder(_) => Page::Folders,
+            p => p,
+        }
+    }
+
+    /// Título e dica da lista vazia (com biblioteca e sem busca).
+    pub fn empty_message(self) -> (&'static str, &'static str) {
+        match self {
+            Page::Favorites => ("Nenhuma favorita ainda", "Toque no coração de uma faixa para guardá-la aqui."),
+            Page::Recent | Page::MostPlayed => ("Nada tocado ainda", "Suas músicas aparecem aqui conforme você ouve."),
+            Page::Playlist(_) => ("Playlist vazia", "Clique com o botão direito numa faixa → Adicionar à playlist."),
+            Page::Smart(_) => ("Nenhuma faixa corresponde", "Ajuste as regras em “Editar regras”."),
+            _ => ("Nada por aqui", ""),
+        }
+    }
+
+    /// A mesma página na biblioteca nova (álbum/artista/gênero pelo nome, pasta pelo caminho);
+    /// se o item sumiu, a página da lista dele.
+    pub fn remap(self, remap: &Remap) -> Page {
+        match self {
+            Page::Album(i) => remap.album(i).map_or(Page::Albums, Page::Album),
+            Page::Artist(i) => remap.artist(i).map_or(Page::Artists, Page::Artist),
+            Page::Genre(i) => remap.genre(i).map_or(Page::Genres, Page::Genre),
+            Page::Folder(i) => remap.folder(i).map_or(Page::Folders, Page::Folder),
+            p => p,
+        }
+    }
+
+    /// Ajuste depois de excluir a playlist `removed`: a própria página vira "Músicas"
+    /// e as seguintes descem uma posição.
+    pub fn after_playlist_removed(self, removed: usize) -> Page {
+        match self {
+            Page::Playlist(i) if i == removed => Page::Songs,
+            Page::Playlist(i) if i > removed => Page::Playlist(i - 1),
+            p => p,
+        }
+    }
+
+    /// O mesmo para playlists inteligentes.
+    pub fn after_smart_removed(self, removed: usize) -> Page {
+        match self {
+            Page::Smart(i) if i == removed => Page::Songs,
+            Page::Smart(i) if i > removed => Page::Smart(i - 1),
+            p => p,
+        }
+    }
+}
+
+impl Aurora {
+    /// Contador ao lado do item da barra lateral.
+    pub fn nav_count(&self, page: Page) -> Option<usize> {
+        let lib = &self.store.library;
+        match page {
+            Page::Songs => Some(lib.tracks.len()),
+            Page::Albums => Some(lib.albums.len()),
+            Page::Artists => Some(lib.artists.len()),
+            Page::Genres => Some(lib.genres.len()),
+            Page::Queue => Some(self.playback.queue.items.len()),
+            Page::Favorites => Some(self.st.favorites.len()),
+            _ => None,
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::library::{Library, Track};
+
+    fn lib(albums: &[(&str, &str)]) -> Library {
+        Library::from_tracks(
+            albums
+                .iter()
+                .map(|(album, artist)| Track {
+                    path: format!("/m/{artist}/{album}.flac").into(),
+                    title: "t".into(),
+                    artist: (*artist).into(),
+                    album: (*album).into(),
+                    genre: "Rock".into(),
+                    ..Default::default()
+                })
+                .collect(),
+        )
+    }
+
+    #[test]
+    fn every_nav_page_has_an_entry_and_kind() {
+        for p in LIBRARY_NAV.iter().chain(&FOR_YOU_NAV).chain([&Page::Settings]) {
+            assert!(p.nav_entry().is_some(), "{p:?}");
+            assert_eq!(p.nav_parent(), *p);
+        }
+        assert_eq!(Page::Album(3).nav_parent(), Page::Albums);
+        assert_eq!(Page::Folder(1).nav_parent(), Page::Folders);
+        assert!(Page::Folder(0).is_track_list() && !Page::Albums.is_track_list());
+        assert!(Page::Albums.is_searchable() && !Page::Settings.is_searchable());
+    }
+
+    #[test]
+    fn remap_follows_items_by_name() {
+        let old = lib(&[("A", "x"), ("B", "y")]);
+        let new = lib(&[("0", "a"), ("A", "x"), ("B", "y")]);
+        let remap = Remap::between(&old, &new);
+        let b_old = old.albums.iter().position(|a| a.title == "B").unwrap();
+        let b_new = new.albums.iter().position(|a| a.title == "B").unwrap();
+        assert_eq!(Page::Album(b_old).remap(&remap), Page::Album(b_new));
+        let y_old = old.artists.iter().position(|a| a.name == "y").unwrap();
+        let y_new = new.artists.iter().position(|a| a.name == "y").unwrap();
+        assert_eq!(Page::Artist(y_old).remap(&remap), Page::Artist(y_new));
+        // Sumiu da biblioteca: volta para a lista.
+        let gone = Remap::between(&old, &lib(&[("C", "z")]));
+        assert_eq!(Page::Album(b_old).remap(&gone), Page::Albums);
+        assert_eq!(Page::Artist(0).remap(&gone), Page::Artists);
+        assert_eq!(Page::Folder(0).remap(&gone), Page::Folders, "a pasta /m sumiu");
+        assert_eq!(Page::Folder(0).remap(&remap), Page::Folder(0), "a pasta raiz /m continua");
+        assert_eq!(Page::Queue.remap(&gone), Page::Queue);
+    }
+
+    #[test]
+    fn removing_playlists_shifts_pages() {
+        assert_eq!(Page::Playlist(2).after_playlist_removed(2), Page::Songs);
+        assert_eq!(Page::Playlist(3).after_playlist_removed(2), Page::Playlist(2));
+        assert_eq!(Page::Playlist(1).after_playlist_removed(2), Page::Playlist(1));
+        assert_eq!(Page::Smart(0).after_smart_removed(0), Page::Songs);
+        assert_eq!(Page::Smart(4).after_playlist_removed(0), Page::Smart(4));
+    }
+}

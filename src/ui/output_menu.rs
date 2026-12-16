@@ -3,12 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, ElementId, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 
-use super::pages::switch;
-use super::player_bar::BAR_H;
 use super::theme::Theme;
-use super::widgets::{icon, pill_button, soft_shadow};
+use super::widgets::{card, card_title, hint, picker_row, pill_button, popover_list, separator, switch_row};
 use super::*;
 use crate::assets::Icon;
 use crate::output::{self, DeviceEntry};
@@ -64,16 +62,16 @@ impl Aurora {
     /// Volta para o dispositivo escolhido quando ele reaparece (ou abre algum, se não havia nenhum).
     fn output_devices_changed(&mut self, cx: &mut Context<Self>) {
         let names: Vec<&str> = self.audio_out.devices.iter().map(|d| d.name.as_str()).collect();
-        match (self.engine.output(), self.st.output_device.clone()) {
+        match (self.playback.output.output(), self.st.output_device.clone()) {
             (None, _) if !names.is_empty() => {
                 self.apply_output(cx);
-                if let Some(out) = self.engine.output() {
+                if let Some(out) = self.playback.output.output() {
                     self.notify_toast(format!("Saída de áudio: {}", out.device));
                 }
             }
             (Some(out), Some(wanted)) if out.fell_back && output::match_device(&names, &wanted).is_some() => {
                 self.apply_output(cx);
-                if self.engine.output().is_some_and(|o| !o.fell_back) {
+                if self.playback.output.output().is_some_and(|o| !o.fell_back) {
                     self.notify_toast(format!("“{wanted}” voltou · reprodução retomada nele"));
                 }
             }
@@ -82,20 +80,28 @@ impl Aurora {
     }
 
     pub fn select_output(&mut self, device: Option<String>, cx: &mut Context<Self>) {
-        let fell_back = self.engine.output().is_none_or(|o| o.fell_back);
+        let fell_back = self.playback.output.output().is_none_or(|o| o.fell_back);
         if self.st.output_device == device && !fell_back {
             return;
         }
         self.st.output_device = device;
         self.mark_dirty();
         self.apply_output(cx);
-        match (self.engine.output(), &self.st.output_device) {
+        match (self.playback.output.output(), &self.st.output_device) {
             (Some(out), Some(wanted)) if out.fell_back => {
                 self.notify_toast(format!("Não foi possível abrir “{wanted}” · tocando em {}", out.device))
             }
             (Some(out), _) => self.notify_toast(format!("Saída de áudio: {}", out.device)),
             (None, _) => {}
         }
+    }
+
+    /// Escolha numa lista de dispositivos; `close` fecha o popover.
+    fn pick_output(&mut self, device: Option<String>, close: bool, cx: &mut Context<Self>) {
+        if close {
+            self.overlays.popover = None;
+        }
+        self.select_output(device, cx);
     }
 
     pub fn set_bit_perfect(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -111,29 +117,24 @@ impl Aurora {
 
     /// Reabre a saída com as escolhas atuais e retoma a faixa na mesma posição e estado.
     fn apply_output(&mut self, cx: &mut Context<Self>) {
-        let loaded = self.engine.is_loaded();
-        let resume = self.now.as_ref().filter(|_| loaded).map(|n| (n.track, n.counted));
-        let playing = loaded && !self.engine.is_paused();
-        let pos = self.engine.position();
-        self.transition = None;
-        if let Err(err) = self.engine.set_output(self.st.output_device.clone(), self.st.bit_perfect) {
+        let loaded = self.playback.output.is_loaded();
+        let resume = self.playback.now.filter(|_| loaded);
+        let playing = loaded && !self.playback.output.is_paused();
+        let pos = self.playback.output.position();
+        self.playback.transition = None;
+        if let Err(err) = self.playback.output.set_output(self.st.output_device.clone(), self.st.bit_perfect) {
             self.notify_toast(format!("Sem saída de áudio: {err}"));
             cx.notify();
             return;
         }
-        if let Some((idx, counted)) = resume {
+        if let Some(now) = resume {
             if self.is_casting() {
                 // Transmitindo, o motor local só guarda a faixa pausada.
-                if let Some(media) = self.track(idx).map(|t| t.media()) {
-                    let _ = self.engine.load(media, pos, true, self.gain_for(idx));
+                if let Some(media) = self.track(now.track).map(|t| t.media()) {
+                    let _ = self.playback.output.load(media, pos, true, self.gain_for(now.track));
                 }
             } else {
-                self.start_track(idx, pos, !playing, cx);
-                if let Some(n) = &mut self.now
-                    && n.track == idx
-                {
-                    n.counted = counted;
-                }
+                self.reload_track(now, pos, !playing, cx);
             }
         }
         cx.notify();
@@ -142,10 +143,10 @@ impl Aurora {
     /// Chamado a cada `tick`: dispositivo perdido e releitura periódica da lista.
     pub(super) fn output_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
-        if self.engine.take_device_lost() {
-            let before = self.engine.output().map(|o| o.device.clone());
+        if self.playback.output.take_device_lost() {
+            let before = self.playback.output.output().map(|o| o.device.clone());
             self.apply_output(cx);
-            match self.engine.output() {
+            match self.playback.output.output() {
                 Some(out) if out.fell_back || Some(&out.device) != before.as_ref() => {
                     self.notify_toast(format!("Saída de áudio desconectada — usando {}", out.device))
                 }
@@ -154,8 +155,8 @@ impl Aurora {
             self.refresh_outputs(cx);
             changed = true;
         }
-        let visible = self.popover == Some(Popover::Output) || self.page == Page::Settings;
-        let waiting = self.engine.output().is_none_or(|o| o.fell_back);
+        let visible = self.overlays.popover == Some(Popover::Output) || self.browse.page == Page::Settings;
+        let waiting = self.playback.output.output().is_none_or(|o| o.fell_back);
         if (visible || waiting) && self.audio_out.refreshed.is_none_or(|t| t.elapsed() > REFRESH_EVERY) {
             self.refresh_outputs(cx);
         }
@@ -167,19 +168,19 @@ impl Aurora {
         if self.is_casting() {
             return None;
         }
-        let out = self.engine.output()?;
+        let out = self.playback.output.output()?;
         let khz = out.sample_rate as f32 / 1000.0;
         let rate = if out.sample_rate.is_multiple_of(1000) { format!("{khz:.0} kHz") } else { format!("{khz:.1} kHz") };
-        Some(match (self.st.bit_perfect, self.engine.is_bit_perfect_now()) {
+        Some(match (self.st.bit_perfect, self.playback.output.is_bit_perfect_now()) {
             (true, true) => format!("Saída: {rate} · bit-perfect"),
-            (true, false) if self.engine.is_loaded() => format!("Saída: {rate} · reamostrado"),
+            (true, false) if self.playback.output.is_loaded() => format!("Saída: {rate} · reamostrado"),
             _ => format!("Saída: {rate}"),
         })
     }
 
     /// Linhas de dispositivos (compartilhadas pelo popover e pelo card dos ajustes).
     fn output_rows(&self, prefix: &'static str, close: bool, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let out = self.engine.output();
+        let out = self.playback.output.output();
         let wanted = self.st.output_device.clone();
         let format = out.map(output::describe).unwrap_or_default();
         let default_name = self.audio_out.devices.iter().find(|d| d.is_default).map(|d| d.name.clone());
@@ -193,13 +194,8 @@ impl Aurora {
             (None, false) => "Segue o dispositivo escolhido no sistema".into(),
         };
         rows.push(
-            output_row((prefix, 0usize), Icon::Volume2, "Padrão do sistema", detail, system_active, theme)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if close {
-                        this.popover = None;
-                    }
-                    this.select_output(None, cx);
-                }))
+            picker_row((prefix, 0usize), Icon::Volume2, "Padrão do sistema", detail, system_active, theme)
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_output(None, close, cx)))
                 .into_any_element(),
         );
 
@@ -225,13 +221,8 @@ impl Aurora {
             };
             let name = device.name.clone();
             rows.push(
-                output_row((prefix, i + 1), Icon::Volume1, device.name.clone(), detail, active, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if close {
-                            this.popover = None;
-                        }
-                        this.select_output(Some(name.clone()), cx);
-                    }))
+                picker_row((prefix, i + 1), Icon::Volume1, device.name.clone(), detail, active, theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_output(Some(name.clone()), close, cx)))
                     .into_any_element(),
             );
         }
@@ -242,7 +233,11 @@ impl Aurora {
                     .py(px(6.0))
                     .text_size(px(12.0))
                     .text_color(theme.text_faint)
-                    .child(if self.audio_out.refreshing { "Procurando dispositivos…" } else { "Nenhum dispositivo encontrado." })
+                    .child(if self.audio_out.refreshing {
+                        "Procurando dispositivos…"
+                    } else {
+                        "Nenhum dispositivo encontrado."
+                    })
                     .into_any_element(),
             );
         }
@@ -251,56 +246,24 @@ impl Aurora {
 
     fn bit_perfect_row(&self, id: &'static str, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.st.bit_perfect;
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.set_bit_perfect(!on, cx)))
-            .child(
-                div().flex_1().child(div().text_size(px(13.0)).child("Modo bit-perfect")).child(
-                    div().text_size(px(12.0)).text_color(theme.text_muted).child(
-                        "Envia as amostras intactas, na taxa original de cada faixa. Desliga equalizador, \
-                         normalização, crossfade (gapless continua), velocidade e volume digital — o volume \
-                         fica em 100% e deve ser ajustado no DAC ou amplificador.",
-                    ),
-                ),
-            )
-            .child(switch(on, theme))
+        switch_row(
+            id,
+            "Modo bit-perfect",
+            "Envia as amostras intactas, na taxa original de cada faixa. Desliga equalizador, \
+             normalização, crossfade (gapless continua), velocidade e volume digital — o volume \
+             fica em 100% e deve ser ajustado no DAC ou amplificador.",
+            on,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.set_bit_perfect(!on, cx)))
     }
 
     // ───────────────────────────── popover ─────────────────────────────
 
     pub(super) fn render_output_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mut panel = div()
-            .id("output-panel")
-            .absolute()
-            .bottom(px(BAR_H + 26.0))
-            .right(px(40.0))
-            .w(px(320.0))
-            .p(px(8.0))
-            .rounded(px(20.0))
-            .bg(theme.menu)
-            .border_1()
-            .border_color(theme.border_strong)
-            .shadow(soft_shadow())
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_faint)
-                    .child("SAÍDA DE ÁUDIO"),
-            );
-        panel = panel.children(self.output_rows("out-pop", true, theme, cx));
-        panel
-            .child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(theme.border))
+        popover_list("output-panel", 40.0, 320.0, "Saída de áudio", theme)
+            .children(self.output_rows("out-pop", true, theme, cx))
+            .child(separator(theme))
             .child(div().px(px(10.0)).py(px(6.0)).child(self.bit_perfect_row("out-pop-bp", theme, cx)))
             .into_any_element()
     }
@@ -308,13 +271,13 @@ impl Aurora {
     // ───────────────────────────── ajustes ─────────────────────────────
 
     pub(super) fn render_output_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let status = match (self.engine.output(), &self.engine.device_error) {
+        let status = match (self.playback.output.output(), &self.playback.output.device_error) {
             (Some(out), _) => {
                 let mut s = format!("Em uso: {} · {} · {} canais", out.device, output::describe(out), out.channels);
                 if self.st.bit_perfect {
-                    s.push_str(if self.engine.is_bit_perfect_now() {
+                    s.push_str(if self.playback.output.is_bit_perfect_now() {
                         " · bit-perfect"
-                    } else if self.engine.is_loaded() {
+                    } else if self.playback.output.is_loaded() {
                         " · o dispositivo não aceita a taxa desta faixa (reamostrando)"
                     } else {
                         ""
@@ -325,25 +288,12 @@ impl Aurora {
             (None, Some(err)) => format!("Sem saída de áudio: {err}"),
             (None, None) => "Sem saída de áudio".into(),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .p(px(20.0))
-            .rounded(px(18.0))
-            .bg(theme.glass)
-            .border_1()
-            .border_color(theme.border)
+        card(theme)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Saída de áudio"))
-                    .child(
-                        pill_button("out-refresh", Some(Icon::Refresh), "Atualizar", false, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_outputs(cx))),
-                    ),
+                div().flex().items_center().justify_between().child(card_title("Saída de áudio")).child(
+                    pill_button("out-refresh", Some(Icon::Refresh), "Atualizar", false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_outputs(cx))),
+                ),
             )
             .child(
                 div()
@@ -355,48 +305,9 @@ impl Aurora {
                     .bg(theme.glass_strong)
                     .children(self.output_rows("out-set", false, theme, cx)),
             )
-            .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(status))
+            .child(hint(status, theme))
             .child(self.bit_perfect_row("out-set-bp", theme, cx))
             .child(div().text_size(px(12.0)).text_color(theme.text_faint).child(PLATFORM_NOTE))
             .into_any_element()
     }
-}
-
-fn output_row(
-    id: impl Into<ElementId>,
-    ic: Icon,
-    name: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-    active: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.glass_active;
-    let color = if active { theme.accent } else { theme.text_muted };
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .h(px(44.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .child(icon(ic, 16.0, color))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(13.0))
-                        .when(active, |el| el.text_color(theme.accent).font_weight(FontWeight::SEMIBOLD))
-                        .child(name.into()),
-                )
-                .child(div().truncate().text_size(px(11.0)).text_color(theme.text_faint).child(detail.into())),
-        )
-        .when(active, |el| el.child(icon(Icon::Check, 14.0, theme.accent)))
 }

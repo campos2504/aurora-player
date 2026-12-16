@@ -3,6 +3,8 @@
 use rand::seq::SliceRandom;
 use serde::{Deserialize, Serialize};
 
+use crate::library::TrackIx;
+
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Repeat {
     #[default]
@@ -21,24 +23,31 @@ impl Repeat {
     }
 }
 
-/// Itens são índices de faixas na biblioteca.
-#[derive(Default, Clone, Debug)]
-pub struct Queue {
-    pub items: Vec<usize>,
+/// Itens são faixas da biblioteca ([`TrackIx`]); `pos` e os índices recebidos pelos métodos
+/// são posições na fila.
+#[derive(Clone, Debug)]
+pub struct Queue<T = TrackIx> {
+    pub items: Vec<T>,
     pub pos: Option<usize>,
     pub shuffle: bool,
     pub repeat: Repeat,
     /// Ordem original (antes do embaralhamento), para restaurar ao desligá-lo.
-    original: Vec<usize>,
+    original: Vec<T>,
 }
 
-impl Queue {
-    pub fn current(&self) -> Option<usize> {
+impl<T> Default for Queue<T> {
+    fn default() -> Self {
+        Self { items: Vec::new(), pos: None, shuffle: false, repeat: Repeat::Off, original: Vec::new() }
+    }
+}
+
+impl<T: Copy + PartialEq> Queue<T> {
+    pub fn current(&self) -> Option<T> {
         self.pos.and_then(|p| self.items.get(p).copied())
     }
 
     /// Substitui a fila e começa em `start` (índice dentro de `items`).
-    pub fn set(&mut self, items: Vec<usize>, start: usize) {
+    pub fn set(&mut self, items: Vec<T>, start: usize) {
         self.original = items.clone();
         self.items = items;
         self.pos = if self.items.is_empty() { None } else { Some(start.min(self.items.len() - 1)) };
@@ -48,7 +57,7 @@ impl Queue {
     }
 
     /// Restaura uma fila salva sem reembaralhar.
-    pub fn restore(&mut self, items: Vec<usize>, pos: Option<usize>) {
+    pub fn restore(&mut self, items: Vec<T>, pos: Option<usize>) {
         self.original = items.clone();
         self.pos = pos.filter(|&p| p < items.len());
         self.items = items;
@@ -78,7 +87,7 @@ impl Queue {
         } else {
             let current = self.current();
             // Mantém itens adicionados depois do embaralhamento.
-            let mut restored: Vec<usize> = self.original.iter().copied().filter(|i| self.items.contains(i)).collect();
+            let mut restored: Vec<T> = self.original.iter().copied().filter(|i| self.items.contains(i)).collect();
             for i in &self.items {
                 if !restored.contains(i) {
                     restored.push(*i);
@@ -90,7 +99,7 @@ impl Queue {
     }
 
     /// Avança. `user` indica comando explícito (ignora repetir-uma).
-    pub fn next(&mut self, user: bool) -> Option<usize> {
+    pub fn next(&mut self, user: bool) -> Option<T> {
         let len = self.items.len();
         if len == 0 {
             return None;
@@ -116,7 +125,7 @@ impl Queue {
         self.current()
     }
 
-    pub fn prev(&mut self) -> Option<usize> {
+    pub fn prev(&mut self) -> Option<T> {
         let len = self.items.len();
         if len == 0 {
             return None;
@@ -126,20 +135,20 @@ impl Queue {
         self.current()
     }
 
-    pub fn jump(&mut self, index: usize) -> Option<usize> {
+    pub fn jump(&mut self, index: usize) -> Option<T> {
         if index < self.items.len() {
             self.pos = Some(index);
         }
         self.current()
     }
 
-    pub fn play_next(&mut self, track: usize) {
+    pub fn play_next(&mut self, track: T) {
         let at = self.pos.map_or(0, |p| p + 1).min(self.items.len());
         self.items.insert(at, track);
         self.original.push(track);
     }
 
-    pub fn append(&mut self, tracks: impl IntoIterator<Item = usize>) {
+    pub fn append(&mut self, tracks: impl IntoIterator<Item = T>) {
         for t in tracks {
             self.items.push(t);
             self.original.push(t);
@@ -221,7 +230,7 @@ impl Queue {
     }
 
     /// Remapeia índices após a biblioteca ser reconstruída.
-    pub fn remap(&mut self, map: impl Fn(usize) -> Option<usize>) {
+    pub fn remap(&mut self, map: impl Fn(T) -> Option<T>) {
         let current = self.current().and_then(&map);
         self.items = self.items.iter().filter_map(|&i| map(i)).collect();
         self.original = self.original.iter().filter_map(|&i| map(i)).collect();
@@ -268,6 +277,8 @@ pub fn move_indices<T>(items: &mut Vec<T>, indices: &[usize], to: usize) -> Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    type Queue = super::Queue<usize>;
 
     fn moved(v: &[char], indices: &[usize], to: usize) -> (String, Vec<usize>) {
         let mut v = v.to_vec();
@@ -336,8 +347,8 @@ mod tests {
     #[test]
     fn repeat_all_wraps_and_repeat_one_sticks() {
         let mut q = Queue::default();
-        q.repeat = Repeat::All;
         q.set(vec![1, 2], 1);
+        q.repeat = Repeat::All;
         assert_eq!(q.next(false), Some(1));
         q.repeat = Repeat::One;
         assert_eq!(q.next(false), Some(1));

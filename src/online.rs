@@ -7,7 +7,7 @@ use std::collections::HashMap;
 use std::fs;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, OnceLock};
-use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
 
@@ -43,9 +43,7 @@ pub(crate) fn agent() -> &'static ureq::Agent {
     })
 }
 
-pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+pub use crate::clock::now_secs;
 
 // ───────────────────────────── normalização ─────────────────────────────
 
@@ -415,6 +413,13 @@ pub struct MbReleaseGroup {
     pub artist_credit: Vec<MbCredit>,
 }
 
+impl MbReleaseGroup {
+    /// Artistas do crédito, separados por " & ".
+    pub fn credit(&self) -> String {
+        self.artist_credit.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" & ")
+    }
+}
+
 #[derive(Debug, Default, Deserialize)]
 #[serde(default)]
 pub struct MbResponse {
@@ -428,10 +433,7 @@ pub fn best_musicbrainz(groups: &[MbReleaseGroup], q: &CoverQuery) -> Vec<String
     let mut found: Vec<_> = groups
         .iter()
         .filter(|g| !g.id.is_empty() && g.score.is_none_or(|s| s >= 60))
-        .filter_map(|g| {
-            let credit = g.artist_credit.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" & ");
-            Some((q.score(&g.title, &credit)?, g))
-        })
+        .filter_map(|g| Some((q.score(&g.title, &g.credit())?, g)))
         .collect();
     found.sort_by_key(|(score, _)| *score);
     found.into_iter().take(3).map(|(_, g)| g.id.clone()).collect()
@@ -461,6 +463,13 @@ pub(crate) fn download(url: &str) -> Result<Vec<u8>, ureq::Error> {
     agent().get(url).call()?.body_mut().with_config().limit(MAX_IMAGE_BYTES).read_to_vec()
 }
 
+/// Baixa uma imagem (com o mesmo limite de tamanho); `None` se falhar ou não for imagem.
+pub fn download_image(url: &str) -> Option<Vec<u8>> {
+    let bytes = download(url).ok()?;
+    image::guess_format(&bytes).ok()?;
+    Some(bytes)
+}
+
 fn itunes_cover(q: &CoverQuery) -> Result<Option<Vec<u8>>, ureq::Error> {
     let term = if q.various() { q.album.clone() } else { format!("{} {}", q.artist, q.album) };
     let body = agent()
@@ -481,7 +490,7 @@ fn itunes_cover(q: &CoverQuery) -> Result<Option<Vec<u8>>, ureq::Error> {
 }
 
 /// O MusicBrainz pede no máximo 1 requisição por segundo.
-pub(crate) fn musicbrainz_throttle() {
+fn musicbrainz_throttle() {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(at) = *last {
@@ -495,30 +504,40 @@ fn lucene_escape(s: &str) -> String {
     s.replace('\\', "\\\\").replace('"', "\\\"")
 }
 
-fn musicbrainz_cover(q: &CoverQuery) -> Result<Option<Vec<u8>>, ureq::Error> {
-    let query = if q.various() {
-        format!("releasegroup:\"{}\"", lucene_escape(&q.album))
+/// Busca Lucene do MusicBrainz por `field` (ex.: `release`, `releasegroup`) e artista;
+/// artista vazio ou "Vários artistas" fica de fora da busca.
+pub(crate) fn musicbrainz_query(field: &str, album: &str, artist: &str) -> String {
+    if artist.is_empty() || is_various(artist) {
+        format!("{field}:\"{}\"", lucene_escape(album))
     } else {
-        format!("releasegroup:\"{}\" AND artist:\"{}\"", lucene_escape(&q.album), lucene_escape(&q.artist))
-    };
-    let search = || {
+        format!("{field}:\"{}\" AND artist:\"{}\"", lucene_escape(album), lucene_escape(artist))
+    }
+}
+
+/// GET em JSON no MusicBrainz, respeitando 1 req/s e com uma nova tentativa no 503.
+pub(crate) fn musicbrainz_get(url: &str, query: &[(&str, &str)]) -> Result<String, ureq::Error> {
+    let call = || {
         musicbrainz_throttle();
-        agent()
-            .get("https://musicbrainz.org/ws/2/release-group/")
-            .query("query", &query)
-            .query("fmt", "json")
-            .query("limit", "10")
-            .call()
+        let mut req = agent().get(url).query("fmt", "json");
+        for (k, v) in query {
+            req = req.query(*k, *v);
+        }
+        req.call()
     };
     // 503 = limite de requisições do MusicBrainz: espera um pouco e tenta mais uma vez.
-    let mut resp = match search() {
+    let mut resp = match call() {
         Err(ureq::Error::StatusCode(503)) => {
             std::thread::sleep(Duration::from_secs(2));
-            search()?
+            call()?
         }
         other => other?,
     };
-    let body = resp.body_mut().read_to_string()?;
+    resp.body_mut().read_to_string()
+}
+
+fn musicbrainz_cover(q: &CoverQuery) -> Result<Option<Vec<u8>>, ureq::Error> {
+    let query = musicbrainz_query("releasegroup", &q.album, &q.artist);
+    let body = musicbrainz_get("https://musicbrainz.org/ws/2/release-group/", &[("query", &query), ("limit", "10")])?;
     let resp: MbResponse = json(&body)?;
     for id in best_musicbrainz(&resp.release_groups, q) {
         match download(&format!("https://coverartarchive.org/release-group/{id}/front-1200")) {
@@ -562,7 +581,7 @@ impl CoverDb {
     }
 
     pub fn load() -> Self {
-        fs::read(Self::file()).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+        crate::fsutil::load_json_or_default(&Self::file()).0
     }
 
     pub fn save(&self) {

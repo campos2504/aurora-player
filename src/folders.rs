@@ -3,7 +3,7 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
-use crate::library::{Track, fold};
+use crate::library::{Track, TrackIx, fold};
 
 #[derive(Clone, Debug, Default)]
 pub struct FolderNode {
@@ -13,7 +13,7 @@ pub struct FolderNode {
     /// Subpastas, em ordem alfabética.
     pub children: Vec<usize>,
     /// Faixas diretamente nesta pasta (na ordem da biblioteca).
-    pub tracks: Vec<usize>,
+    pub tracks: Vec<TrackIx>,
     /// Faixas nesta pasta e em todas as subpastas.
     pub total: usize,
     pub cover: Option<PathBuf>,
@@ -22,10 +22,10 @@ pub struct FolderNode {
 /// Monta a árvore a partir do ancestral comum de todas as pastas com músicas.
 /// Devolve os nós (o primeiro é a raiz) — vazio se não houver faixas.
 pub fn build(tracks: &[Track]) -> Vec<FolderNode> {
-    let mut direct: BTreeMap<PathBuf, Vec<usize>> = BTreeMap::new();
+    let mut direct: BTreeMap<PathBuf, Vec<TrackIx>> = BTreeMap::new();
     for (i, t) in tracks.iter().enumerate() {
         let dir = t.path.parent().map(Path::to_path_buf).unwrap_or_default();
-        direct.entry(dir).or_default().push(i);
+        direct.entry(dir).or_default().push(TrackIx::new(i));
     }
     let Some(first) = direct.keys().next().cloned() else { return Vec::new() };
     let common = direct.keys().fold(first, |acc, d| common_prefix(&acc, d));
@@ -68,7 +68,7 @@ pub fn build(tracks: &[Track]) -> Vec<FolderNode> {
     // Filhos vêm depois dos pais: acumula de trás para frente. A capa é a da própria pasta
     // ou a da primeira subpasta (em ordem alfabética) que tiver uma.
     for i in (0..nodes.len()).rev() {
-        let own = nodes[i].tracks.iter().find_map(|&t| tracks[t].cover.clone());
+        let own = nodes[i].tracks.iter().find_map(|&t| tracks[t.index()].cover.clone());
         let children = std::mem::take(&mut nodes[i].children);
         nodes[i].total = nodes[i].tracks.len() + children.iter().map(|&c| nodes[c].total).sum::<usize>();
         nodes[i].cover = own.or_else(|| children.iter().find_map(|&c| nodes[c].cover.clone()));
@@ -78,7 +78,7 @@ pub fn build(tracks: &[Track]) -> Vec<FolderNode> {
 }
 
 /// Todas as faixas de uma pasta e das subpastas, pasta por pasta.
-pub fn tracks_recursive(nodes: &[FolderNode], node: usize) -> Vec<usize> {
+pub fn tracks_recursive(nodes: &[FolderNode], node: usize) -> Vec<TrackIx> {
     let mut out = Vec::new();
     let mut stack = vec![node];
     while let Some(n) = stack.pop() {
@@ -109,6 +109,10 @@ fn common_prefix(a: &Path, b: &Path) -> PathBuf {
 mod tests {
     use super::*;
 
+    fn ixs(v: &[usize]) -> Vec<TrackIx> {
+        v.iter().map(|&i| TrackIx::new(i)).collect()
+    }
+
     fn t(path: &str) -> Track {
         Track { path: PathBuf::from(path), title: path.into(), ..Default::default() }
     }
@@ -126,7 +130,7 @@ mod tests {
         let root = &nodes[0];
         assert_eq!(root.path, PathBuf::from("/m"));
         assert_eq!(root.total, 5);
-        assert_eq!(root.tracks, vec![4]);
+        assert_eq!(root.tracks, ixs(&[4]));
         let names: Vec<&str> = root.children.iter().map(|&c| nodes[c].name.as_str()).collect();
         assert_eq!(names, vec!["Jazz", "Rock"]);
         let rock = root.children[1];
@@ -135,14 +139,14 @@ mod tests {
         let band = nodes[rock].children[0];
         assert_eq!(nodes[band].children.len(), 2);
         let a = nodes[band].children[0];
-        assert_eq!(nodes[a].tracks, vec![0, 1]);
+        assert_eq!(nodes[a].tracks, ixs(&[0, 1]));
         assert_eq!(
             breadcrumb(&nodes, a).iter().map(|&n| nodes[n].name.as_str()).collect::<Vec<_>>(),
             vec!["m", "Rock", "Band", "A"]
         );
         let mut all = tracks_recursive(&nodes, rock);
         all.sort();
-        assert_eq!(all, vec![0, 1, 2]);
+        assert_eq!(all, ixs(&[0, 1, 2]));
         assert_eq!(tracks_recursive(&nodes, 0).len(), 5);
     }
 
@@ -152,6 +156,6 @@ mod tests {
         let nodes = build(&[t("/x/y/a.mp3"), t("/x/y/b.mp3")]);
         assert_eq!(nodes.len(), 1);
         assert_eq!(nodes[0].name, "y");
-        assert_eq!(nodes[0].tracks, vec![0, 1]);
+        assert_eq!(nodes[0].tracks, ixs(&[0, 1]));
     }
 }

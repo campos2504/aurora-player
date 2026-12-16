@@ -3,12 +3,12 @@
 use std::ops::Range;
 
 use gpui::{
-    AnyElement, Context, FontWeight, ScrollStrategy, Window, div, linear_color_stop, linear_gradient, prelude::*, px,
-    uniform_list,
+    AnyElement, Context, Div, FontWeight, ScrollStrategy, Window, div, linear_color_stop, linear_gradient, prelude::*,
+    px, uniform_list,
 };
 
 use super::theme::Theme;
-use super::widgets::{cover, glow, icon, pill_button};
+use super::widgets::{chip, cover, empty_state, fav_button, glow, icon, page_subtitle, pill_button};
 use super::*;
 use crate::assets::Icon;
 
@@ -16,45 +16,60 @@ const LYRIC_H: f32 = 44.0;
 
 impl Aurora {
     pub fn render_now_playing(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(track) = self.current_track().cloned() else {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(10.0))
-                .pb(px(60.0))
-                .child(icon(Icon::Sparkles, 40.0, theme.accent))
-                .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child("Nada tocando"))
-                .child(
-                    div().text_size(px(13.0)).text_color(theme.text_muted).child("Escolha uma música na biblioteca."),
-                )
-                .child(
-                    div().mt(px(8.0)).child(
-                        pill_button("np-library", Some(Icon::Music), "Abrir biblioteca", true, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Songs, cx))),
-                    ),
-                )
-                .into_any_element();
-        };
-
+        let Some(track) = self.current_track().cloned() else { return render_nothing_playing(theme, cx) };
+        self.follow_lyrics();
         let viewport = window.viewport_size();
         let avail_h = viewport.height / px(1.0) - 52.0 - 120.0 - 150.0;
         let cover_size = avail_h.clamp(200.0, 380.0);
-        let idx = self.now.as_ref().map(|n| n.track).unwrap_or(0);
-        let fav = self.is_favorite(idx);
+        div()
+            .flex()
+            .flex_col()
+            .size_full()
+            .px(px(32.0))
+            .child(
+                div()
+                    .flex()
+                    .flex_1()
+                    .min_h_0()
+                    .gap(px(40.0))
+                    .items_center()
+                    .child(self.render_track_info(&track, cover_size, theme, cx))
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .h_full()
+                            .py(px(10.0))
+                            .px(px(24.0))
+                            .rounded(px(24.0))
+                            .bg(theme.glass)
+                            .border_1()
+                            .border_color(theme.border)
+                            .pt(px(18.0))
+                            .child(self.render_lyrics_panel(&track, theme, cx)),
+                    ),
+            )
+            .child(self.render_visualizer(theme, 120.0))
+            .into_any_element()
+    }
 
+    /// Rola a letra até a linha do momento quando ela muda.
+    fn follow_lyrics(&mut self) {
         let pos = self.position_ms();
-        let lyrics_active = self.lyrics.as_ref().and_then(|(_, l)| l.active_line(pos));
-        if lyrics_active != self.last_lyric_line {
-            self.last_lyric_line = lyrics_active;
-            if let Some(line) = lyrics_active {
+        let active = self.lyrics.as_ref().and_then(|(_, l)| l.active_line(pos));
+        if active != self.last_lyric_line {
+            self.last_lyric_line = active;
+            if let Some(line) = active {
                 self.lyrics_scroll.scroll_to_item(line, ScrollStrategy::Center);
             }
         }
+    }
 
-        let info = div()
+    /// Capa grande, título, favoritar, estrelas e selos (qualidade, saída, ano, gênero, EQ, cast).
+    fn render_track_info(&self, track: &Track, cover_size: f32, theme: &Theme, cx: &mut Context<Self>) -> Div {
+        let idx = self.playback.now.as_ref().map(|n| n.track).unwrap_or_default();
+        let fav = self.is_favorite(idx);
+        div()
             .flex()
             .flex_col()
             .items_center()
@@ -90,19 +105,10 @@ impl Aurora {
                                 track.display_album()
                             ))),
                     )
-                    .child(
-                        super::widgets::icon_button(
-                            "np-fav",
-                            if fav { Icon::HeartFill } else { Icon::Heart },
-                            20.0,
-                            if fav { theme.accent } else { theme.text_muted },
-                            theme,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_favorite(idx);
-                            cx.notify()
-                        })),
-                    ),
+                    .child(fav_button("np-fav", fav, 20.0, theme).on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_favorite(idx);
+                        cx.notify()
+                    }))),
             )
             .child(div().w_full().child(self.render_stars("np-stars", vec![idx], 16.0, theme, cx)))
             .child(
@@ -115,58 +121,18 @@ impl Aurora {
                     .when_some(self.output_label(), |el, l| el.child(chip(l, theme)))
                     .when_some(track.year, |el, y| el.child(chip(y.to_string(), theme)))
                     .when(!track.genre.is_empty(), |el| el.child(chip(track.genre.clone(), theme)))
-                    .when(self.st.eq_enabled && !self.is_casting(), |el| {
-                        el.child(chip(format!("EQ {}", self.st.eq_preset), theme))
+                    .when(self.eq.enabled() && !self.is_casting(), |el| {
+                        el.child(chip(format!("EQ {}", self.eq.preset().name()), theme))
                     })
                     .children(self.cast_chip(theme)),
-            );
+            )
+    }
 
-        let fetching = self.online.lyrics_fetching.as_ref().is_some_and(|p| *p == track.path);
-        let lyrics_panel: AnyElement = match &self.lyrics {
-            Some((path, lyrics)) if !lyrics.is_empty() => {
-                let synced = lyrics.synced();
-                let count = lyrics.lines.len();
-                let from_internet = self.online.lyrics_online.as_ref() == Some(path);
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .gap(px(8.0))
-                            .pb(px(8.0))
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.text_faint)
-                            .child(icon(Icon::Lyrics, 14.0, theme.text_faint))
-                            .child(if synced { "LETRA SINCRONIZADA" } else { "LETRA" }),
-                    )
-                    .when(from_internet, |el| {
-                        el.child(
-                            div()
-                                .mt(px(-6.0))
-                                .pb(px(8.0))
-                                .text_size(px(11.0))
-                                .text_color(theme.text_faint)
-                                .child("Letra: LRCLIB"),
-                        )
-                    })
-                    .child(
-                        uniform_list(
-                            "lyrics",
-                            count,
-                            cx.processor(|this, range: Range<usize>, _window, cx| {
-                                range.map(|i| this.render_lyric_line(i, cx)).collect::<Vec<_>>()
-                            }),
-                        )
-                        .track_scroll(&self.lyrics_scroll)
-                        .flex_1(),
-                    )
-                    .into_any_element()
-            }
-            _ => div()
+    /// Letra (sincronizada ou não, com o crédito do LRCLIB) ou o aviso de que não há letra.
+    fn render_lyrics_panel(&self, track: &Track, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+        let Some((path, lyrics)) = self.lyrics.as_ref().filter(|(_, l)| !l.is_empty()) else {
+            let fetching = self.online.lyrics_fetching.as_ref().is_some_and(|p| *p == track.path);
+            return div()
                 .size_full()
                 .flex()
                 .flex_col()
@@ -187,31 +153,47 @@ impl Aurora {
                         .text_size(px(12.0))
                         .child("Coloque um arquivo .lrc com o mesmo nome da música para ver a letra sincronizada."),
                 )
-                .into_any_element(),
+                .into_any_element();
         };
-
+        let synced = lyrics.synced();
+        let from_internet = self.online.lyrics_online.as_ref() == Some(path);
         div()
             .flex()
             .flex_col()
             .size_full()
-            .px(px(32.0))
             .child(
-                div().flex().flex_1().min_h_0().gap(px(40.0)).items_center().child(info).child(
-                    div()
-                        .flex_1()
-                        .min_w_0()
-                        .h_full()
-                        .py(px(10.0))
-                        .px(px(24.0))
-                        .rounded(px(24.0))
-                        .bg(theme.glass)
-                        .border_1()
-                        .border_color(theme.border)
-                        .pt(px(18.0))
-                        .child(lyrics_panel),
-                ),
+                div()
+                    .flex()
+                    .items_center()
+                    .gap(px(8.0))
+                    .pb(px(8.0))
+                    .text_size(px(12.0))
+                    .font_weight(FontWeight::SEMIBOLD)
+                    .text_color(theme.text_faint)
+                    .child(icon(Icon::Lyrics, 14.0, theme.text_faint))
+                    .child(if synced { "LETRA SINCRONIZADA" } else { "LETRA" }),
             )
-            .child(self.render_visualizer(theme, 120.0))
+            .when(from_internet, |el| {
+                el.child(
+                    div()
+                        .mt(px(-6.0))
+                        .pb(px(8.0))
+                        .text_size(px(11.0))
+                        .text_color(theme.text_faint)
+                        .child("Letra: LRCLIB"),
+                )
+            })
+            .child(
+                uniform_list(
+                    "lyrics",
+                    lyrics.lines.len(),
+                    cx.processor(|this, range: Range<usize>, _window, cx| {
+                        range.map(|i| this.render_lyric_line(i, cx)).collect::<Vec<_>>()
+                    }),
+                )
+                .track_scroll(&self.lyrics_scroll)
+                .flex_1(),
+            )
             .into_any_element()
     }
 
@@ -267,15 +249,16 @@ impl Aurora {
     }
 }
 
-fn chip(label: impl Into<gpui::SharedString>, theme: &Theme) -> impl IntoElement {
-    div()
-        .px(px(10.0))
-        .py(px(3.0))
-        .rounded_full()
-        .bg(theme.glass_strong)
-        .border_1()
-        .border_color(theme.border)
-        .text_size(px(11.0))
-        .text_color(theme.text_muted)
-        .child(label.into())
+fn render_nothing_playing(theme: &Theme, cx: &mut Context<Aurora>) -> AnyElement {
+    empty_state(10.0)
+        .child(icon(Icon::Sparkles, 40.0, theme.accent))
+        .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child("Nada tocando"))
+        .child(page_subtitle("Escolha uma música na biblioteca.", theme))
+        .child(
+            div().mt(px(8.0)).child(
+                pill_button("np-library", Some(Icon::Music), "Abrir biblioteca", true, theme)
+                    .on_click(cx.listener(|this, _, _, cx| this.navigate(Page::Songs, cx))),
+            ),
+        )
+        .into_any_element()
 }

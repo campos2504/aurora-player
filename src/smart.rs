@@ -2,11 +2,10 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
-use crate::library::{Library, Track, fold};
+use crate::library::{Library, Track, TrackIx, fold};
 
 const DAY: u64 = 86_400;
 
@@ -99,6 +98,20 @@ pub struct Stats<'a> {
     pub now: u64,
     /// Semente da ordem aleatória (estável enquanto não muda).
     pub seed: u64,
+}
+
+impl<'a> Stats<'a> {
+    /// Estatísticas do estado salvo, agora, com a semente da ordem aleatória.
+    pub fn new(st: &'a crate::state::PersistedState, seed: u64) -> Self {
+        Stats {
+            favorites: &st.favorites,
+            play_counts: &st.play_counts,
+            last_played: &st.last_played,
+            ratings: &st.ratings,
+            now: now_secs(),
+            seed,
+        }
+    }
 }
 
 pub const FIELDS: &[Field] = &[
@@ -363,11 +376,11 @@ impl SmartPlaylist {
     }
 
     /// Índices das faixas que entram na playlist, já ordenados e limitados.
-    pub fn evaluate(&self, lib: &Library, stats: &Stats) -> Vec<usize> {
-        let mut out: Vec<usize> = (0..lib.tracks.len()).filter(|&i| self.matches(&lib.tracks[i], stats)).collect();
-        let plays = |i: usize| stats.play_counts.get(&lib.tracks[i].path).copied().unwrap_or(0);
-        let last = |i: usize| stats.last_played.get(&lib.tracks[i].path).copied().unwrap_or(0);
-        let text = |i: usize, f: Field| fold(&text_value(f, &lib.tracks[i]));
+    pub fn evaluate(&self, lib: &Library, stats: &Stats) -> Vec<TrackIx> {
+        let mut out: Vec<TrackIx> = lib.ixs().filter(|&i| self.matches(&lib.tracks[i], stats)).collect();
+        let plays = |i: TrackIx| stats.play_counts.get(&lib.tracks[i].path).copied().unwrap_or(0);
+        let last = |i: TrackIx| stats.last_played.get(&lib.tracks[i].path).copied().unwrap_or(0);
+        let text = |i: TrackIx, f: Field| fold(&text_value(f, &lib.tracks[i]));
         match self.sort {
             SmartSort::Library => {}
             SmartSort::Random => out.sort_by_cached_key(|&i| shuffle_key(stats.seed, &lib.tracks[i].path)),
@@ -428,9 +441,7 @@ fn shuffle_key(seed: u64, path: &Path) -> u64 {
     h
 }
 
-pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+pub use crate::clock::now_secs;
 
 /// Data no formato dd/mm/aaaa (UTC), sem depender de bibliotecas de calendário.
 pub fn format_date(secs: u64) -> String {

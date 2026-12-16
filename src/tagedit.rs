@@ -404,8 +404,7 @@ fn fetch_thumb(url: &str) -> Option<PathBuf> {
     if target.exists() {
         return Some(target);
     }
-    let bytes = online::download(url).ok()?;
-    image::guess_format(&bytes).ok()?;
+    let bytes = online::download_image(url)?;
     fs::write(&target, &bytes).ok()?;
     Some(target)
 }
@@ -467,12 +466,6 @@ pub fn cover_candidates(album: &str, artist: &str) -> Vec<CoverCandidate> {
         .collect()
 }
 
-pub fn download_cover(url: &str) -> Option<Vec<u8>> {
-    let bytes = online::download(url).ok()?;
-    image::guess_format(&bytes).ok()?;
-    Some(bytes)
-}
-
 struct CoverQueryLite<'a> {
     album: &'a str,
     artist: &'a str,
@@ -480,53 +473,26 @@ struct CoverQueryLite<'a> {
 
 impl CoverQueryLite<'_> {
     fn musicbrainz_groups(&self) -> Result<Vec<(String, String)>, String> {
-        let query = if self.artist.is_empty() || is_various(self.artist) {
-            format!("releasegroup:\"{}\"", lucene(self.album))
-        } else {
-            format!("releasegroup:\"{}\" AND artist:\"{}\"", lucene(self.album), lucene(self.artist))
-        };
+        let query = online::musicbrainz_query("releasegroup", self.album, self.artist);
         let body = mb_get("https://musicbrainz.org/ws/2/release-group/", &[("query", &query), ("limit", "10")])?;
         let resp: online::MbResponse = serde_json::from_str(&body).map_err(|e| e.to_string())?;
-        let q = online::CoverQuery { album: self.album.to_string(), artist: self.artist.to_string(), track_count: None };
+        let q =
+            online::CoverQuery { album: self.album.to_string(), artist: self.artist.to_string(), track_count: None };
         let ids = online::best_musicbrainz(&resp.release_groups, &q);
         Ok(ids
             .into_iter()
             .map(|id| {
                 let g = resp.release_groups.iter().find(|g| g.id == id);
-                let label = g
-                    .map(|g| {
-                        let credit = g.artist_credit.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" & ");
-                        format!("{} — {credit}", g.title)
-                    })
-                    .unwrap_or_default();
+                let label = g.map(|g| format!("{} — {}", g.title, g.credit())).unwrap_or_default();
                 (id, label)
             })
             .collect())
     }
 }
 
-fn lucene(s: &str) -> String {
-    s.replace('\\', "\\\\").replace('"', "\\\"")
-}
-
-/// GET no MusicBrainz respeitando 1 req/s (e uma nova tentativa no 503).
+/// [`online::musicbrainz_get`] com o erro como texto (para a interface).
 fn mb_get(url: &str, query: &[(&str, &str)]) -> Result<String, String> {
-    let call = || {
-        online::musicbrainz_throttle();
-        let mut req = online::agent().get(url).query("fmt", "json");
-        for (k, v) in query {
-            req = req.query(*k, *v);
-        }
-        req.call()
-    };
-    let mut resp = match call() {
-        Err(ureq::Error::StatusCode(503)) => {
-            std::thread::sleep(std::time::Duration::from_secs(2));
-            call().map_err(|e| e.to_string())?
-        }
-        other => other.map_err(|e| e.to_string())?,
-    };
-    resp.body_mut().read_to_string().map_err(|e| e.to_string())
+    online::musicbrainz_get(url, query).map_err(|e| e.to_string())
 }
 
 // ───────────────────────────── preenchimento automático ─────────────────────────────
@@ -779,11 +745,7 @@ pub fn propose(release: &MbRelease, tracks: &[AutoTrack]) -> Vec<Proposal> {
 
 /// Busca o álbum no MusicBrainz: lançamento (busca) e lista de faixas (consulta), 1 req/s.
 pub fn lookup_release(album: &str, artist: &str, n_tracks: usize) -> Result<Option<MbRelease>, String> {
-    let query = if artist.is_empty() || is_various(artist) {
-        format!("release:\"{}\"", lucene(album))
-    } else {
-        format!("release:\"{}\" AND artist:\"{}\"", lucene(album), lucene(artist))
-    };
+    let query = online::musicbrainz_query("release", album, artist);
     let body = mb_get("https://musicbrainz.org/ws/2/release/", &[("query", &query), ("limit", "15")])?;
     let search: MbReleaseSearch = serde_json::from_str(&body).map_err(|e| e.to_string())?;
     let Some(id) = pick_release(&search.releases, album, artist, n_tracks) else { return Ok(None) };

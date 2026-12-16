@@ -111,7 +111,7 @@ impl Drop for MediaServer {
 
 /// Tipo MIME aceito pelo Default Media Receiver, ou `None` se o formato não toca no Chromecast.
 pub fn content_type(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let ext = crate::formats::extension(path)?;
     match ext.as_str() {
         "mp3" => Some("audio/mpeg"),
         "flac" => Some("audio/flac"),
@@ -128,7 +128,7 @@ pub fn content_type(path: &Path) -> Option<&'static str> {
 }
 
 pub fn image_type(path: &Path) -> Option<&'static str> {
-    let ext = path.extension()?.to_str()?.to_ascii_lowercase();
+    let ext = crate::formats::extension(path)?;
     match ext.as_str() {
         "jpg" | "jpeg" => Some("image/jpeg"),
         "png" => Some("image/png"),

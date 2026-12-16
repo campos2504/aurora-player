@@ -21,16 +21,16 @@ pub enum DragSource {
 pub struct DraggedTracks {
     pub source: DragSource,
     /// Linhas arrastadas (na lista da página ou na fila), em ordem de exibição.
-    pub rows: Arc<[usize]>,
+    pub rows: Arc<[super::RowIx]>,
     /// Faixas correspondentes.
-    pub tracks: Arc<[usize]>,
+    pub tracks: Arc<[crate::library::TrackIx]>,
     pub label: SharedString,
     pub accent: Hsla,
 }
 
 impl DraggedTracks {
     /// Soltar sobre a linha `row` coloca o bloco depois dela quando ela está abaixo do primeiro item.
-    pub fn drops_below(&self, row: usize) -> bool {
+    pub fn drops_below(&self, row: super::RowIx) -> bool {
         !self.rows.contains(&row) && self.rows.first().is_some_and(|&first| row > first)
     }
 }

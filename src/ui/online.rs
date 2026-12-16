@@ -4,11 +4,10 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 
-use super::pages::switch;
 use super::theme::Theme;
-use super::widgets::{pill_button, plural};
+use super::widgets::{hint, pill_button, plural, switch_row, titled_card};
 use super::*;
 use crate::assets::Icon;
 use crate::online::{self, CoverDb, CoverQuery, LyricsQuery};
@@ -52,7 +51,7 @@ impl Aurora {
     pub(super) fn online_track_started(&mut self, path: &Path, cx: &mut Context<Self>) {
         self.online.lyrics_fetching = None;
         self.online.lyrics_online = None;
-        if let Some(&idx) = self.library.by_path.get(path) {
+        if let Some(&idx) = self.store.library.by_path.get(path) {
             self.queue_track_cover(idx, cx);
         }
     }
@@ -63,7 +62,7 @@ impl Aurora {
             return;
         }
         let Some(query) =
-            self.library.by_path.get(&path).and_then(|&i| LyricsQuery::from_track(&self.library.tracks[i]))
+            self.store.library.by_path.get(&path).and_then(|&i| LyricsQuery::from_track(&self.store.library.tracks[i]))
         else {
             return;
         };
@@ -96,7 +95,7 @@ impl Aurora {
     /// Consulta a partir da primeira faixa sem capa do álbum, se ele ainda precisar de uma.
     fn cover_query(&self, key: &str) -> Option<CoverQuery> {
         let (mut first, mut count) = (None, 0u32);
-        for t in self.library.tracks.iter().filter(|t| t.album_key() == key) {
+        for t in self.store.library.tracks.iter().filter(|t| t.album_key() == key) {
             count += 1;
             if first.is_none() && t.cover.is_none() {
                 first = Some(t);
@@ -108,11 +107,11 @@ impl Aurora {
     }
 
     /// Prioriza a capa do álbum desta faixa (tocando ou sendo exibido).
-    pub(super) fn queue_track_cover(&mut self, idx: usize, cx: &mut Context<Self>) {
+    pub(super) fn queue_track_cover(&mut self, idx: TrackIx, cx: &mut Context<Self>) {
         if !self.st.online_metadata {
             return;
         }
-        let Some(track) = self.library.tracks.get(idx) else { return };
+        let Some(track) = self.store.library.get(idx) else { return };
         if track.cover.is_some() || CoverQuery::from_track(track).is_none() {
             return;
         }
@@ -127,7 +126,7 @@ impl Aurora {
 
     pub(super) fn queue_album_cover(&mut self, album: usize, cx: &mut Context<Self>) {
         if let Some(&first) =
-            self.library.albums.get(album).filter(|a| a.cover.is_none()).and_then(|a| a.tracks.first())
+            self.store.library.albums.get(album).filter(|a| a.cover.is_none()).and_then(|a| a.tracks.first())
         {
             self.queue_track_cover(first, cx);
         }
@@ -140,8 +139,8 @@ impl Aurora {
         }
         let now = online::now_secs();
         let mut added = 0;
-        for album in self.library.albums.iter().filter(|a| a.cover.is_none()) {
-            let Some(t) = album.tracks.first().and_then(|&i| self.library.tracks.get(i)) else { continue };
+        for album in self.store.library.albums.iter().filter(|a| a.cover.is_none()) {
+            let Some(t) = album.tracks.first().and_then(|&i| self.store.library.get(i)) else { continue };
             if CoverQuery::from_track(t).is_none() {
                 continue;
             }
@@ -217,7 +216,7 @@ impl Aurora {
     /// Aplica a capa a todas as faixas do álbum que ainda não têm uma.
     fn apply_cover(&mut self, key: &str, path: &Path, accent: Option<u32>) -> bool {
         let mut changed = false;
-        for t in self.library.tracks.iter_mut().filter(|t| t.cover.is_none() && t.album_key() == key) {
+        for t in self.store.library.tracks.iter_mut().filter(|t| t.cover.is_none() && t.album_key() == key) {
             t.cover = Some(path.to_path_buf());
             t.accent = accent;
             changed = true;
@@ -229,7 +228,7 @@ impl Aurora {
     }
 
     fn covers_changed(&mut self) {
-        self.library.refresh_indexes();
+        self.store.library.refresh_indexes();
         self.invalidate_rows();
         self.online.unsaved += 1;
         if self.st.dynamic_accent
@@ -242,7 +241,7 @@ impl Aurora {
     fn covers_idle(&mut self) {
         if self.online.unsaved > 0 {
             self.save_library_cache();
-            self.flush_cache_save();
+            self.store.flush_cache_save();
         }
         if let Some(n) = self.online.batch.take() {
             self.notify_toast(if n == 0 {
@@ -255,17 +254,17 @@ impl Aurora {
 
     fn save_library_cache(&mut self) {
         // Durante a varredura, o resultado dela grava o cache (e as capas são reaplicadas).
-        if self.scan.is_some() {
+        if self.store.scan.is_some() {
             return;
         }
         self.online.unsaved = 0;
-        self.request_cache_save();
+        self.store.request_cache_save();
     }
 
     /// Depois de uma varredura: reaplica as capas já baixadas e enfileira os álbuns que faltam.
     pub(super) fn online_library_replaced(&mut self, cx: &mut Context<Self>) {
         let mut changed = false;
-        for t in self.library.tracks.iter_mut().filter(|t| t.cover.is_none()) {
+        for t in self.store.library.tracks.iter_mut().filter(|t| t.cover.is_none()) {
             if let Some((path, accent)) = self.online.db.found.get(&t.album_key())
                 && path.exists()
             {
@@ -316,7 +315,7 @@ impl Aurora {
     pub(super) fn render_internet_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let on = self.st.online_metadata;
         let pending = self.online.pending();
-        let missing = self.library.albums.iter().filter(|a| a.cover.is_none()).count();
+        let missing = self.store.library.albums.iter().filter(|a| a.cover.is_none()).count();
         let status = if pending > 0 {
             format!("Buscando capas… {} na fila", pending)
         } else if missing == 0 {
@@ -324,36 +323,19 @@ impl Aurora {
         } else {
             format!("{} sem capa", plural(missing, "álbum", "álbuns"))
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .p(px(20.0))
-            .rounded(px(18.0))
-            .bg(theme.glass)
-            .border_1()
-            .border_color(theme.border)
-            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Internet"))
+        titled_card("Internet", theme)
             .child(
-                div()
-                    .id("set-online")
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_online(cx);
-                        cx.notify()
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(div().text_size(px(13.0)).child("Buscar letras e capas na internet"))
-                            .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(
-                                "Usa LRCLIB e iTunes/MusicBrainz. Nada é enviado além de artista, álbum e título.",
-                            )),
-                    )
-                    .child(switch(on, theme)),
+                switch_row(
+                    "set-online",
+                    "Buscar letras e capas na internet",
+                    "Usa LRCLIB e iTunes/MusicBrainz. Nada é enviado além de artista, álbum e título.",
+                    on,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_online(cx);
+                    cx.notify()
+                })),
             )
             .child(
                 div()
@@ -367,7 +349,7 @@ impl Aurora {
                                 cx.notify()
                             })),
                     )
-                    .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(status)),
+                    .child(hint(status, theme)),
             )
             .into_any_element()
     }

@@ -115,23 +115,12 @@ impl PersistedState {
     /// Carrega o estado. Se o arquivo existir mas estiver ilegível, ele é movido para
     /// `state.json.corrupt-<unix>` (nunca sobrescrito em silêncio) e um aviso é devolvido.
     pub fn load() -> (Self, Option<String>) {
-        let path = paths::state_file();
-        let Ok(data) = fs::read(&path) else { return (Self::default(), None) };
-        match serde_json::from_slice(&data) {
-            Ok(state) => (state, None),
-            Err(err) => {
-                log::error!("estado ilegível ({err}); usando padrões");
-                let saved = fsutil::quarantine(&path);
-                let msg = match saved {
-                    Some(p) => format!(
-                        "Suas preferências não puderam ser lidas; uma cópia foi guardada em {}",
-                        p.display()
-                    ),
-                    None => "Suas preferências não puderam ser lidas e foram redefinidas".to_string(),
-                };
-                (Self::default(), Some(msg))
-            }
-        }
+        let (state, unreadable) = fsutil::load_json_or_default(&paths::state_file());
+        let msg = unreadable.map(|u| match u.saved_as {
+            Some(p) => format!("Suas preferências não puderam ser lidas; uma cópia foi guardada em {}", p.display()),
+            None => "Suas preferências não puderam ser lidas e foram redefinidas".to_string(),
+        });
+        (state, msg)
     }
 
     /// Serializa agora (cópia consistente) e grava em segundo plano.

@@ -583,6 +583,12 @@ mod tests {
     }
 
     impl FakeDevice {
+        fn accept(listener: &std::net::TcpListener) -> Self {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+            FakeDevice { stream, reader: FrameReader::default() }
+        }
+
         fn send(&mut self, source: &str, ns: &str, payload: Value) {
             let mut msg = CastMessage::new("sender-0", ns, payload.to_string());
             msg.source = source.into();
@@ -618,6 +624,15 @@ mod tests {
         }
     }
 
+    /// Sessão real falando com o aparelho falso por TCP simples.
+    fn connect_plain(addr: std::net::SocketAddr) -> Link {
+        spawn_with(move || {
+            let stream = TcpStream::connect(addr)?;
+            stream.set_read_timeout(Some(POLL))?;
+            Ok(Conn::new(stream))
+        })
+    }
+
     fn next_event(link: &Link) -> Event {
         loop {
             match link.events.recv_timeout(Duration::from_secs(5)).expect("evento") {
@@ -632,9 +647,7 @@ mod tests {
         let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
         let addr = listener.local_addr().unwrap();
         let device = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-            let mut d = FakeDevice { stream, reader: FrameReader::default() };
+            let mut d = FakeDevice::accept(&listener);
             let (msg, _) = d.expect("CONNECT");
             assert_eq!(msg.destination, RECEIVER_ID);
             let (_, v) = d.expect("LAUNCH");
@@ -683,11 +696,7 @@ mod tests {
             assert_eq!(v["sessionId"], "s1");
         });
 
-        let link = spawn_with(move || {
-            let stream = TcpStream::connect(addr)?;
-            stream.set_read_timeout(Some(POLL))?;
-            Ok(Conn::new(stream))
-        });
+        let link = connect_plain(addr);
         assert_eq!(next_event(&link), Event::Connected);
         link.commands.send(load(1)).unwrap();
         link.commands.send(load(2)).unwrap();
@@ -713,9 +722,7 @@ mod tests {
         let addr = listener.local_addr().unwrap();
         let (step_tx, step_rx) = mpsc::channel::<()>();
         let device = std::thread::spawn(move || {
-            let (stream, _) = listener.accept().unwrap();
-            stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
-            let mut d = FakeDevice { stream, reader: FrameReader::default() };
+            let mut d = FakeDevice::accept(&listener);
             d.expect("CONNECT");
             d.expect("LAUNCH");
             d.send(RECEIVER_ID, NS_RECEIVER, json!({"type": "RECEIVER_STATUS", "status": {
@@ -751,11 +758,7 @@ mod tests {
             d.expect("STOP");
         });
 
-        let link = spawn_with(move || {
-            let stream = TcpStream::connect(addr)?;
-            stream.set_read_timeout(Some(POLL))?;
-            Ok(Conn::new(stream))
-        });
+        let link = connect_plain(addr);
         assert_eq!(next_event(&link), Event::Connected);
         link.commands.send(load(1)).unwrap();
         step_rx.recv_timeout(Duration::from_secs(5)).unwrap();

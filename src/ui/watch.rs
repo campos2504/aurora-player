@@ -4,10 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, div, prelude::*, px};
+use gpui::{AnyElement, Context, prelude::*};
 
-use super::pages::switch;
 use super::theme::Theme;
+use super::widgets::toggle_row;
 use super::*;
 use crate::paths;
 use crate::watch::{self, ChangeSet, LibraryWatcher, Update};
@@ -36,7 +36,7 @@ impl Aurora {
             return;
         }
         // Durante a varredura completa, os eventos esperam (ela já vai trazer o estado novo).
-        if self.scan.is_some() || self.watch.busy {
+        if self.store.scan.is_some() || self.watch.busy {
             return;
         }
         let Some(changes) = self.watch.watcher.as_mut().and_then(|w| w.poll(watch::DEBOUNCE)) else { return };
@@ -66,7 +66,7 @@ impl Aurora {
     }
 
     fn start_incremental_update(&mut self, changes: ChangeSet, cx: &mut Context<Self>) {
-        let relevant = watch::relevant_tracks(&self.library.tracks, &changes);
+        let relevant = watch::relevant_tracks(&self.store.library.tracks, &changes);
         let roots = self.st.folders.clone();
         self.watch.busy = true;
         let task = cx
@@ -79,7 +79,7 @@ impl Aurora {
                 if update.full_rescan {
                     app.start_scan(cx);
                 } else if !update.is_empty() {
-                    let lib = &app.library;
+                    let lib = &app.store.library;
                     let msg = update.summary(&|p| lib.by_path.contains_key(p));
                     app.apply_library_update(update, cx);
                     app.notify_toast(msg);
@@ -94,11 +94,11 @@ impl Aurora {
     pub(super) fn apply_library_update(&mut self, update: Update, cx: &mut Context<Self>) {
         let renames: HashMap<PathBuf, PathBuf> = update.renames.iter().cloned().collect();
         watch::migrate_state(&mut self.st, &update.renames);
-        let old_paths: Vec<PathBuf> = self.library.tracks.iter().map(|t| t.path.clone()).collect();
-        let selected: HashSet<PathBuf> = if self.page == Page::Queue {
+        let old_paths: Vec<PathBuf> = self.store.library.tracks.iter().map(|t| t.path.clone()).collect();
+        let selected: HashSet<PathBuf> = if self.browse.page == Page::Queue {
             HashSet::new()
         } else {
-            self.selected_rows_tracks().1.iter().map(|&i| old_paths[i].clone()).collect()
+            self.selected_rows_tracks().1.iter().map(|&i| old_paths[i.index()].clone()).collect()
         };
         // Páginas de álbum/artista/gênero seguem a primeira faixa delas (mesmo com o nome editado).
         let anchor = |p: Page, lib: &Library| -> Option<PathBuf> {
@@ -110,35 +110,25 @@ impl Aurora {
             }?;
             Some(lib.tracks[*first].path.clone())
         };
-        let page_anchor = anchor(self.page, &self.library);
+        let page_anchor = anchor(self.browse.page, &self.store.library);
         let folder_path = |p: Page, lib: &Library| match p {
             Page::Folder(i) => lib.folders.get(i).map(|f| f.path.clone()),
             _ => None,
         };
-        let page_folder = folder_path(self.page, &self.library);
+        let page_folder = folder_path(self.browse.page, &self.store.library);
         let history_folders: Vec<Option<PathBuf>> =
-            self.history.iter().map(|&p| folder_path(p, &self.library)).collect();
-        let history_anchors: Vec<Option<PathBuf>> = self.history.iter().map(|&p| anchor(p, &self.library)).collect();
+            self.browse.history.iter().map(|&p| folder_path(p, &self.store.library)).collect();
+        let history_anchors: Vec<Option<PathBuf>> =
+            self.browse.history.iter().map(|&p| anchor(p, &self.store.library)).collect();
 
-        let tracks = watch::merge_update(std::mem::take(&mut self.library.tracks), &update);
+        let tracks = watch::merge_update(std::mem::take(&mut self.store.library.tracks), &update);
         let lib = Library::from_tracks(tracks);
         let follow = |p: &PathBuf| renames.get(p).unwrap_or(p).clone();
-        let map = |i: usize| old_paths.get(i).and_then(|p| lib.by_path.get(&follow(p)).copied());
-
-        let queue_len = self.queue.items.len();
-        self.queue.remap(map);
-        if self.page == Page::Queue && self.queue.items.len() != queue_len {
-            self.selection.clear();
+        let queue_len = self.playback.queue.items.len();
+        self.remap_tracks(&TrackRemap::from_paths(&old_paths, &lib, follow));
+        if self.browse.page == Page::Queue && self.playback.queue.items.len() != queue_len {
+            self.browse.selection.clear();
         }
-        self.now = self.now.take().and_then(|n| map(n.track).map(|t| NowPlaying { track: t, counted: n.counted }));
-        self.menu = None;
-        if let Some(Modal { kind: ModalKind::NewPlaylist { tracks }, .. }) = &mut self.modal {
-            *tracks = tracks.iter().filter_map(|&i| map(i)).collect();
-        }
-        self.transition = match self.transition {
-            Some(Transition::Gapless(i)) => Some(map(i).map_or(Transition::Failed, Transition::Gapless)),
-            t => t,
-        };
         let relocate = |p: Page, anchor: Option<&PathBuf>, folder: Option<&PathBuf>| -> Page {
             let target = anchor.and_then(|a| lib.by_path.get(&follow(a)).copied());
             match (p, target) {
@@ -160,26 +150,28 @@ impl Aurora {
                 (p, _) => p,
             }
         };
-        self.page = relocate(self.page, page_anchor.as_ref(), page_folder.as_ref());
-        self.history = self
+        self.browse.page = relocate(self.browse.page, page_anchor.as_ref(), page_folder.as_ref());
+        self.browse.history = self
+            .browse
             .history
             .iter()
             .zip(history_anchors.iter().zip(&history_folders))
             .map(|(&p, (a, f))| relocate(p, a.as_ref(), f.as_ref()))
             .collect();
 
-        self.library = lib;
+        self.store.library = lib;
         self.invalidate_rows();
         self.refresh_rows();
-        if self.page != Page::Queue {
-            let rows: Vec<usize> = self
+        if self.browse.page != Page::Queue {
+            let rows: Vec<RowIx> = self
+                .browse
                 .rows
                 .iter()
                 .enumerate()
-                .filter(|&(_, &t)| selected.contains(&self.library.tracks[t].path))
-                .map(|(r, _)| r)
+                .filter(|&(_, &t)| selected.contains(&self.store.library.tracks[t].path))
+                .map(|(r, _)| RowIx(r))
                 .collect();
-            self.selection.set(rows);
+            self.browse.selection.set(rows);
         }
         if let Some(t) = self.current_track() {
             let (accent, path) = (t.accent, t.path.clone());
@@ -194,8 +186,8 @@ impl Aurora {
         }
         self.mark_dirty();
         self.online_library_replaced(cx);
-        self.request_cache_save();
-        if self.library.tracks.iter().any(|t| !t.analyzed) {
+        self.store.request_cache_save();
+        if self.store.library.tracks.iter().any(|t| !t.analyzed) {
             self.start_analysis(cx);
         }
         cx.notify();
@@ -212,24 +204,9 @@ impl Aurora {
         } else {
             "Músicas adicionadas, alteradas, movidas ou apagadas nas pastas entram sozinhas.".to_string()
         };
-        div()
-            .id("set-auto-update")
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.st.auto_update = !this.st.auto_update;
-                this.mark_dirty();
-                cx.notify()
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .child(div().text_size(px(13.0)).child("Atualizar a biblioteca automaticamente"))
-                    .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(hint)),
-            )
-            .child(switch(on, theme))
-            .into_any_element()
+        toggle_row("set-auto-update", "Atualizar a biblioteca automaticamente", hint, on, theme, cx, |a| {
+            a.st.auto_update = !a.st.auto_update
+        })
+        .into_any_element()
     }
 }

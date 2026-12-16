@@ -5,8 +5,20 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, Page, Popover, SortKey, bind_keys};
+use aurora_player::equalizer::EqPreset;
+use aurora_player::library::TrackIx;
+use aurora_player::ui::{
+    Aurora, ContextMenu, MenuOrigin, ModalKind, Page, Popover, RowIx, SleepTimer, SortKey, bind_keys,
+};
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
+
+fn ix(i: usize) -> TrackIx {
+    TrackIx::new(i)
+}
+
+fn ixs(v: &[usize]) -> Vec<TrackIx> {
+    v.iter().map(|&i| ix(i)).collect()
+}
 
 fn composite(image: &image::RgbaImage) -> image::RgbaImage {
     // Simula o papel de parede desfocado atrás da janela translúcida.
@@ -14,7 +26,7 @@ fn composite(image: &image::RgbaImage) -> image::RgbaImage {
     image::RgbaImage::from_fn(w, h, |x, y| {
         let fx = x as f32 / w as f32;
         let fy = y as f32 / h as f32;
-        let bg = [(28.0 + 40.0 * fx) as f32, (22.0 + 18.0 * fy) as f32, (48.0 + 50.0 * (1.0 - fx) * fy) as f32];
+        let bg = [28.0 + 40.0 * fx, 22.0 + 18.0 * fy, 48.0 + 50.0 * (1.0 - fx) * fy];
         let p = image.get_pixel(x, y).0;
         let a = p[3] as f32 / 255.0;
         let mix = |i: usize| (p[i] as f32 + bg[i] * (1.0 - a)).min(255.0) as u8;
@@ -66,70 +78,70 @@ fn main() {
         cx.update_window(window.into(), |view, window, cx| {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
-                if app.now.is_none() {
-                    let items: Vec<usize> = (0..app.library.tracks.len()).collect();
-                    app.queue.set(items, 0);
-                    app.start_track(0, std::time::Duration::from_secs(9), true, cx);
-                    app.toggle_favorite(2);
-                    app.st.eq_preset = "Rock".into();
+                if app.playback_mut().now.is_none() {
+                    let items: Vec<TrackIx> = app.library().ixs().collect();
+                    app.playback_mut().queue.set(items, 0);
+                    app.start_track(ix(0), std::time::Duration::from_secs(9), true, cx);
+                    app.toggle_favorite(ix(2));
                 }
-                app.popover = None;
-                app.menu = None;
-                app.selection.clear();
+                app.overlays_mut().popover = None;
+                app.overlays_mut().menu = None;
+                app.browse_mut().selection.clear();
                 app.close_smart_editor(window, cx);
-                app.sort = (SortKey::Natural, true);
-                app.page = *page;
+                app.browse_mut().sort = (SortKey::Natural, true);
+                app.browse_mut().page = *page;
                 // Páginas que dependem de índices da biblioteca de demonstração.
-                let album = |title: &str| app.library.albums.iter().position(|a| a.title == title);
+                let album = |title: &str| app.library().albums.iter().position(|a| a.title == title);
                 match *name {
                     "18-folder" => {
-                        if let Some(i) = app.library.folders.iter().position(|f| f.name == "Aurora Boreal") {
-                            app.page = Page::Folder(i);
+                        if let Some(i) = app.library().folders.iter().position(|f| f.name == "Aurora Boreal") {
+                            app.browse_mut().page = Page::Folder(i);
                         }
                     }
-                    "19-ratings" => app.sort = (SortKey::Rating, false),
+                    "19-ratings" => app.browse_mut().sort = (SortKey::Rating, false),
                     "21-album-discs" => {
                         if let Some(i) = album("Ao Vivo") {
-                            app.page = Page::Album(i);
+                            app.browse_mut().page = Page::Album(i);
                         }
                     }
                     "22-compilation" => {
                         if let Some(i) = album("Verão 2000") {
-                            app.page = Page::Album(i);
+                            app.browse_mut().page = Page::Album(i);
                         }
                     }
                     _ => {}
                 }
                 app.invalidate_rows();
                 // Espectro e cores fictícios para a foto.
-                for (i, b) in app.spectrum.bars.iter_mut().enumerate() {
-                    let x = i as f32 / 64.0;
-                    *b = (0.85 - x * 0.55) * (0.65 + 0.35 * (i as f32 * 0.9).sin().abs());
-                }
-                app.accent = app.target_accent;
-                app.last_lyric_line = Some(2);
+                let bars: Vec<f32> = (0..64)
+                    .map(|i| {
+                        let x = i as f32 / 64.0;
+                        (0.85 - x * 0.55) * (0.65 + 0.35 * (i as f32 * 0.9).sin().abs())
+                    })
+                    .collect();
+                app.freeze_visuals(&bars, Some(2));
                 if *name == "07-equalizer" {
-                    app.apply_preset("Rock");
-                    app.popover = Some(Popover::Equalizer);
+                    app.apply_preset(EqPreset::from_name("Rock"));
+                    app.overlays_mut().popover = Some(Popover::Equalizer);
                 }
                 app.refresh_rows();
                 if *name == "08-menu"
-                    && let Some(&first) = app.rows.first()
+                    && let Some(&first) = app.browse_mut().rows.first()
                 {
-                    app.menu = Some(ContextMenu {
+                    app.overlays_mut().menu = Some(ContextMenu {
                         position: gpui::point(px(620.0), px(380.0)),
                         tracks: vec![first],
-                        rows: vec![0],
+                        rows: vec![RowIx(0)],
                         origin: MenuOrigin::Library,
                         show_playlists: false,
                     });
                 }
                 if name.starts_with("09") || name.starts_with("10") || name.starts_with("11") {
                     app.refresh_rows();
-                    app.selection.set([1, 2, 4]);
+                    app.browse_mut().selection.set([1, 2, 4].map(RowIx));
                 }
                 if *name == "10-multi-menu" {
-                    app.open_row_menu(2, gpui::point(px(620.0), px(330.0)), cx);
+                    app.open_row_menu(RowIx(2), gpui::point(px(620.0), px(330.0)), cx);
                 }
                 if *name == "16-smart-editor" {
                     app.open_smart_editor(Some(3), window, cx);
@@ -197,13 +209,13 @@ fn main() {
     composite(&image).save(dir.join("13-queue-dropped.png")).unwrap();
 
     // Editor de tags: uma faixa e o álbum inteiro (campos diferentes aparecem como "(vários)").
-    for (name, tracks) in [("25-tag-editor", vec![0]), ("26-tag-editor-bulk", vec![0, 1, 2, 3])] {
+    for (name, tracks) in [("25-tag-editor", ixs(&[0])), ("26-tag-editor-bulk", ixs(&[0, 1, 2, 3]))] {
         cx.update_window(window.into(), |view, window, cx| {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
-                app.tags.editor = None;
-                app.page = Page::Songs;
-                app.selection.clear();
+                app.dismiss_tag_editor();
+                app.browse_mut().page = Page::Songs;
+                app.browse_mut().selection.clear();
                 app.open_tag_editor(tracks.clone(), window, cx);
             });
         })
@@ -216,7 +228,7 @@ fn main() {
     }
 
     cx.update_window(window.into(), |view, _, cx| {
-        view.downcast::<Aurora>().unwrap().update(cx, |app, _| app.tags.editor = None);
+        view.downcast::<Aurora>().unwrap().update(cx, |app, _| app.dismiss_tag_editor());
     })
     .unwrap();
 
@@ -224,8 +236,8 @@ fn main() {
     cx.update_window(window.into(), |view, window, cx| {
         let entity = view.downcast::<Aurora>().unwrap();
         entity.update(cx, |app, cx| {
-            app.page = Page::Songs;
-            app.selection.clear();
+            app.browse_mut().page = Page::Songs;
+            app.browse_mut().selection.clear();
             app.open_smart_editor(None, window, cx);
         });
     })
@@ -256,9 +268,146 @@ fn main() {
     let image = cx.capture_screenshot(window.into()).unwrap();
     composite(&image).save(dir.join("24-smart-dropdown.png")).unwrap();
 
+    extra_shots(&mut cx, window.into(), &dir);
+
     // Ponta a ponta (altera os arquivos de música!): `AURORA_E2E_TAGS=1`.
     if std::env::var_os("AURORA_E2E_TAGS").is_some() {
         e2e_tags_and_watch(&mut cx, window.into(), &dir);
+    }
+}
+
+fn capture(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: &std::path::Path, name: &str) {
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let image = cx.capture_screenshot(window).unwrap();
+    composite(&image).save(dir.join(format!("{name}.png"))).unwrap();
+}
+
+/// Estado comum antes de cada captura extra: sem menus, seleção, avisos nem editores.
+fn shot(
+    cx: &mut HeadlessAppContext,
+    window: gpui::AnyWindowHandle,
+    dir: &std::path::Path,
+    name: &str,
+    setup: impl FnOnce(&mut Aurora, &mut gpui::Window, &mut gpui::Context<Aurora>),
+) {
+    cx.update_window(window, |view, window, cx| {
+        view.downcast::<Aurora>().unwrap().update(cx, |app, cx| {
+            app.overlays_mut().popover = None;
+            app.overlays_mut().menu = None;
+            app.overlays_mut().modal = None;
+            app.set_smart_delete_confirmation(None);
+            app.close_smart_editor(window, cx);
+            app.browse_mut().selection.clear();
+            app.browse_mut().sort = (SortKey::Natural, true);
+            setup(app, window, cx);
+            app.overlays_mut().toast = None;
+            app.invalidate_rows();
+            app.refresh_rows();
+            cx.notify();
+        })
+    })
+    .unwrap();
+    capture(cx, window, dir, name);
+}
+
+/// Mais telas para comparar antes/depois de mudanças internas (popovers, páginas, diálogos, ajustes).
+fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: &std::path::Path) {
+    use gpui::{Modifiers, PlatformInput, ScrollDelta, ScrollEvent, point};
+
+    for (name, popover) in [
+        ("30-popover-speed", Popover::Speed),
+        ("31-popover-sleep", Popover::Sleep),
+        ("32-popover-cast", Popover::Cast),
+        ("33-popover-output", Popover::Output),
+    ] {
+        shot(cx, window, dir, name, |app, _, _| {
+            app.browse_mut().page = Page::Songs;
+            app.overlays_mut().popover = Some(popover);
+        });
+    }
+    shot(cx, window, dir, "34-sleep-badge", |app, _, _| {
+        app.browse_mut().page = Page::Songs;
+        app.playback_mut().sleep = Some(SleepTimer::EndOfTrack);
+    });
+    for (name, page) in [
+        ("35-artists", Page::Artists),
+        ("36-genres", Page::Genres),
+        ("37-artist", Page::Artist(0)),
+        ("38-genre", Page::Genre(1)),
+        ("39-favorites", Page::Favorites),
+        ("40-recent", Page::Recent),
+        ("41-most-played", Page::MostPlayed),
+        ("42-smart-empty", Page::Smart(1)),
+    ] {
+        shot(cx, window, dir, name, |app, _, _| {
+            app.playback_mut().sleep = None;
+            app.browse_mut().page = page;
+        });
+    }
+    shot(cx, window, dir, "43-playlist", |app, _, cx| {
+        app.create_playlist("Estrada".into(), ixs(&[3, 1, 4, 5]), cx);
+        app.browse_mut().page = Page::Playlist(0);
+    });
+    shot(cx, window, dir, "44-playlist-menu", |app, _, cx| {
+        app.browse_mut().page = Page::Playlist(0);
+        app.refresh_rows();
+        app.open_row_menu(RowIx(1), point(px(620.0), px(420.0)), cx);
+    });
+    shot(cx, window, dir, "45-queue-menu", |app, _, cx| {
+        app.browse_mut().page = Page::Queue;
+        app.refresh_rows();
+        app.open_row_menu(RowIx(2), point(px(620.0), px(300.0)), cx);
+    });
+    shot(cx, window, dir, "46-menu-playlists", |app, _, cx| {
+        app.browse_mut().page = Page::Songs;
+        app.refresh_rows();
+        app.open_row_menu(RowIx(0), point(px(620.0), px(300.0)), cx);
+        if let Some(m) = &mut app.overlays_mut().menu {
+            m.show_playlists = true;
+        }
+    });
+    shot(cx, window, dir, "47-modal-new", |app, window, cx| {
+        app.browse_mut().page = Page::Songs;
+        app.open_modal(ModalKind::NewPlaylist { tracks: ixs(&[0, 1]) }, window, cx);
+    });
+    shot(cx, window, dir, "48-modal-delete", |app, window, cx| {
+        app.browse_mut().page = Page::Playlist(0);
+        app.open_modal(ModalKind::DeletePlaylist(0), window, cx);
+    });
+    shot(cx, window, dir, "49-smart-confirm", |app, _, _| {
+        app.browse_mut().page = Page::Smart(0);
+        app.set_smart_delete_confirmation(Some(0));
+    });
+    shot(cx, window, dir, "50-search", |app, _, _| {
+        app.browse_mut().page = Page::Songs;
+        app.browse_mut().search.text = "gl".into();
+    });
+    shot(cx, window, dir, "51-search-albums", |app, _, _| {
+        app.browse_mut().page = Page::Albums;
+        app.browse_mut().search.text = "o".into();
+    });
+    shot(cx, window, dir, "52-settings", |app, _, _| {
+        app.browse_mut().search.text.clear();
+        app.browse_mut().page = Page::Settings;
+    });
+    // Rola os ajustes até o fim, uma tela por vez.
+    for i in 0..6 {
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollEvent {
+                    position: point(px(900.0), px(500.0)),
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-560.0))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: Default::default(),
+                    source: Default::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        capture(cx, window, dir, &format!("53-settings-{}", i + 1));
     }
 }
 
@@ -272,8 +421,12 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
         while !read(cx, f) {
             if start.elapsed() > Duration::from_secs(30) {
                 read(cx, &|app| {
-                    let albums: Vec<_> = app.library.tracks.iter().map(|t| (&t.album, &t.album_artist)).collect();
-                    eprintln!("editor aberto: {} · aviso: {:?} · {albums:?}", app.tags.editor.is_some(), app.toast);
+                    let albums: Vec<_> = app.library().tracks.iter().map(|t| (&t.album, &t.album_artist)).collect();
+                    eprintln!(
+                        "editor aberto: {} · aviso: {:?} · {albums:?}",
+                        app.tag_editor_open(),
+                        app.overlays().toast
+                    );
                     true
                 });
                 panic!("tempo esgotado: {what}");
@@ -302,8 +455,8 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     cx.update_window(window, |view, window, cx| {
         view.downcast::<Aurora>().unwrap().update(cx, |app, cx| {
             app.close_smart_editor(window, cx);
-            app.page = Page::Songs;
-            app.open_tag_editor(vec![0, 1, 2, 3], window, cx);
+            app.browse_mut().page = Page::Songs;
+            app.open_tag_editor(ixs(&[0, 1, 2, 3]), window, cx);
         })
     })
     .unwrap();
@@ -311,13 +464,13 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     let _ = cx.capture_screenshot(window);
     keys(cx, "end space d e l u x e tab l u n a enter");
     let edited = |app: &Aurora| {
-        app.library.tracks.iter().filter(|t| t.album == "Neon Horizons deluxe" && t.album_artist == "luna").count()
+        app.library().tracks.iter().filter(|t| t.album == "Neon Horizons deluxe" && t.album_artist == "luna").count()
     };
     // A faixa atual (pausada) fica para depois: o decodificador está com o arquivo aberto.
     wait(cx, "3 arquivos gravados, a faixa atual adiada", &|app| {
-        app.tags.editor.is_none()
+        !app.tag_editor_open()
             && edited(app) == 3
-            && app.toast.as_ref().is_some_and(|(m, _)| m.contains("quando a faixa mudar"))
+            && app.overlays().toast.as_ref().is_some_and(|(m, _)| m.contains("quando a faixa mudar"))
     });
     cx.run_until_parked();
     let image = cx.capture_screenshot(window).unwrap();
@@ -327,7 +480,8 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     wait(cx, "faixa adiada gravada depois da troca", &|app| edited(app) == 4);
 
     let music = read_folder(cx, window);
-    let any = |app: &Aurora, title: &str| app.library.tracks.iter().find(|t| t.title == title).map(|t| t.path.clone());
+    let any =
+        |app: &Aurora, title: &str| app.library().tracks.iter().find(|t| t.title == title).map(|t| t.path.clone());
     // Arquivo novo na pasta: entra sozinho.
     let src = cx
         .update_window(window, |view, _, cx| any(view.downcast::<Aurora>().unwrap().read(cx), "Glass City"))
@@ -335,30 +489,31 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
         .expect("faixa Glass City");
     let extra = music.join("extra.mp3");
     std::fs::copy(&src, &extra).unwrap();
-    wait(cx, "arquivo novo detectado", &|app| app.library.by_path.contains_key(&extra));
+    wait(cx, "arquivo novo detectado", &|app| app.library().by_path.contains_key(&extra));
 
     // Renomeado: favoritos acompanham.
     cx.update_window(window, |view, _, cx| {
         view.downcast::<Aurora>().unwrap().update(cx, |app, _| {
-            app.st.favorites.insert(src.clone());
+            app.state_mut().favorites.insert(src.clone());
         })
     })
     .unwrap();
     let renamed = src.with_file_name("Glass City (renomeada).mp3");
     std::fs::rename(&src, &renamed).unwrap();
     wait(cx, "renomeação detectada e favorito migrado", &|app| {
-        app.library.by_path.contains_key(&renamed)
-            && !app.library.by_path.contains_key(&src)
-            && app.st.favorites.contains(&renamed)
+        app.library().by_path.contains_key(&renamed)
+            && !app.library().by_path.contains_key(&src)
+            && app.state().favorites.contains(&renamed)
     });
 
     // Apagado: sai da biblioteca.
     std::fs::remove_file(&extra).unwrap();
-    wait(cx, "remoção detectada", &|app| !app.library.by_path.contains_key(&extra));
+    wait(cx, "remoção detectada", &|app| !app.library().by_path.contains_key(&extra));
     std::fs::rename(&renamed, &src).unwrap();
-    wait(cx, "nome original de volta", &|app| app.library.by_path.contains_key(&src));
+    wait(cx, "nome original de volta", &|app| app.library().by_path.contains_key(&src));
 }
 
 fn read_folder(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) -> PathBuf {
-    cx.update_window(window, |view, _, cx| view.downcast::<Aurora>().unwrap().read(cx).st.folders[0].clone()).unwrap()
+    cx.update_window(window, |view, _, cx| view.downcast::<Aurora>().unwrap().read(cx).state().folders[0].clone())
+        .unwrap()
 }
