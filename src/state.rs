@@ -167,10 +167,41 @@ pub fn import_m3u(path: &Path) -> std::io::Result<Vec<PathBuf>> {
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
         .map(|l| {
-            let p = PathBuf::from(l.trim_start_matches("file://"));
+            let p = entry_path(l);
             if p.is_absolute() { p } else { base.join(p) }
         })
         .collect())
+}
+
+/// Converte uma linha de M3U em caminho. Aceita caminhos comuns e URIs `file://`
+/// (com `%20` etc.); no Windows, `file:///C:/x` vira `C:/x`, não `/C:/x`.
+fn entry_path(line: &str) -> PathBuf {
+    let Some(uri) = line.strip_prefix("file://") else { return PathBuf::from(line) };
+    // `file://localhost/caminho` também é válido.
+    let uri = uri.strip_prefix("localhost").unwrap_or(uri);
+    let decoded = percent_decode(uri);
+    let bytes = decoded.as_bytes();
+    let has_drive = bytes.len() >= 3 && bytes[0] == b'/' && bytes[1].is_ascii_alphabetic() && bytes[2] == b':';
+    if cfg!(windows) && has_drive { PathBuf::from(&decoded[1..]) } else { PathBuf::from(decoded) }
+}
+
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+        {
+            out.push(b);
+            i += 3;
+            continue;
+        }
+        out.push(bytes[i]);
+        i += 1;
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_string())
 }
 
 #[cfg(test)]
@@ -182,10 +213,36 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("aurora-m3u-{}", std::process::id()));
         fs::create_dir_all(&dir).unwrap();
         let file = dir.join("list.m3u8");
-        let entries = vec![(dir.join("a.mp3"), "A - B".to_string(), 1000), (PathBuf::from("/x/y.flac"), "Y".into(), 0)];
+        // Caminhos absolutos da própria plataforma (no Windows, "/x/y" não é absoluto).
+        let other = dir.join("outra pasta").join("y.flac");
+        let entries = vec![(dir.join("a.mp3"), "A - B".to_string(), 1000), (other.clone(), "Y".into(), 0)];
         export_m3u(&file, &entries).unwrap();
         let back = import_m3u(&file).unwrap();
-        assert_eq!(back, vec![dir.join("a.mp3"), PathBuf::from("/x/y.flac")]);
+        assert_eq!(back, vec![dir.join("a.mp3"), other]);
+    }
+
+    #[test]
+    fn m3u_relative_and_file_uris() {
+        let dir = std::env::temp_dir().join(format!("aurora-m3u-uri-{}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        let file = dir.join("list.m3u");
+        let absolute = dir.join("Minha Música").join("faixa 1.flac");
+        let uri = if cfg!(windows) {
+            format!("file:///{}", absolute.display().to_string().replace('\\', "/"))
+        } else {
+            format!("file://{}", absolute.display())
+        }
+        .replace(' ', "%20");
+        fs::write(&file, format!("#EXTM3U\nsub/rel.mp3\n{uri}\n")).unwrap();
+        let back = import_m3u(&file).unwrap();
+        assert_eq!(back[0], dir.join("sub/rel.mp3"));
+        assert_eq!(back[1].components().collect::<Vec<_>>(), absolute.components().collect::<Vec<_>>());
+    }
+
+    #[test]
+    fn percent_decoding() {
+        assert_eq!(percent_decode("a%20b%C3%A7"), "a bç");
+        assert_eq!(percent_decode("100%"), "100%");
     }
 
     #[test]
