@@ -9,7 +9,7 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 
 use super::Scrobble;
-use crate::paths;
+use crate::{fsutil, paths};
 
 /// Acima disso, os mais antigos são descartados (ninguém vai reconectar meses depois).
 pub const MAX_PENDING: usize = 5_000;
@@ -69,16 +69,12 @@ impl ScrobbleQueue {
         Self { path, pending, retry: Default::default() }
     }
 
+    /// Grava na thread escritora do app (a versão mais recente vence).
     pub fn save(&self) {
-        match serde_json::to_vec(&self.pending) {
-            Ok(json) => {
-                let tmp = self.path.with_extension("tmp");
-                if let Err(err) = fs::write(&tmp, json).and_then(|_| fs::rename(&tmp, &self.path)) {
-                    log::warn!("scrobble: falha ao gravar a fila: {err}");
-                }
-            }
-            Err(err) => log::error!("scrobble: falha ao serializar a fila: {err}"),
-        }
+        let pending = self.pending.clone();
+        fsutil::save_latest(self.path.clone(), move || {
+            serde_json::to_vec(&pending).map_err(|err| log::error!("scrobble: falha ao serializar a fila: {err}")).ok()
+        });
     }
 
     fn list(&self, s: Service) -> &Vec<Scrobble> {
@@ -194,6 +190,7 @@ mod tests {
         q.push(Service::LastFm, item(9));
         q.push(Service::LastFm, item(9)); // duplicado é ignorado
         q.save();
+        fsutil::flush();
 
         let back = ScrobbleQueue::load_from(path);
         assert_eq!(back.batch(Service::ListenBrainz, 10), vec![item(0), item(1), item(2)]);
