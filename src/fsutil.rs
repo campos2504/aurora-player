@@ -56,7 +56,9 @@ fn write_atomic_with(path: &Path, bytes: &[u8], private: bool) -> io::Result<()>
     result
 }
 
-type Job = (PathBuf, Box<dyn FnOnce() -> Option<Vec<u8>> + Send>);
+/// Produz os bytes a gravar (ou nada) na thread escritora.
+type MakeBytes = Box<dyn FnOnce() -> Option<Vec<u8>> + Send>;
+type Job = (PathBuf, MakeBytes);
 
 fn writer() -> &'static Mutex<Sender<Job>> {
     static WRITER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
@@ -74,7 +76,7 @@ fn writer_loop(rx: Receiver<Job>) {
     while let Ok(first) = rx.recv() {
         // Junta o que já estiver na fila e fica só com a última versão de cada arquivo.
         let mut order: Vec<PathBuf> = Vec::new();
-        let mut latest: HashMap<PathBuf, Box<dyn FnOnce() -> Option<Vec<u8>> + Send>> = HashMap::new();
+        let mut latest: HashMap<PathBuf, MakeBytes> = HashMap::new();
         for (path, job) in std::iter::once(first).chain(rx.try_iter()) {
             if !latest.contains_key(&path) {
                 order.push(path.clone());

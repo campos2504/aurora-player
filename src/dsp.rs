@@ -447,10 +447,7 @@ impl Spectrum {
             let hi = f_min * (f_max / f_min).powf((b + 1) as f32 / n as f32);
             let lo_bin = ((lo / bin_hz) as usize).clamp(1, FFT_SIZE / 2 - 1);
             let hi_bin = ((hi / bin_hz) as usize).clamp(lo_bin + 1, FFT_SIZE / 2);
-            let mut mag = 0.0f32;
-            for k in lo_bin..hi_bin {
-                mag = mag.max(self.buffer[k].norm());
-            }
+            let mag = self.buffer[lo_bin..hi_bin].iter().fold(0.0f32, |m, c| m.max(c.norm()));
             let db = 20.0 * (mag / (FFT_SIZE as f32 / 4.0) + 1e-9).log10();
             // Inclinação suave para compensar o "rosa" natural da música.
             let tilt = 3.0 * (b as f32 / n as f32);
