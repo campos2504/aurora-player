@@ -60,6 +60,14 @@ pub struct Track {
     pub modified: u64,
     #[serde(skip)]
     pub search_key: String,
+    /// Chaves de ordenação já normalizadas (sem acento, minúsculas): ordenar 50 mil faixas
+    /// comparando `&str` prontos é ~50× mais rápido que normalizar a cada comparação.
+    #[serde(skip)]
+    pub sort_title: String,
+    #[serde(skip)]
+    pub sort_artist: String,
+    #[serde(skip)]
+    pub sort_album: String,
 }
 
 impl Track {
@@ -93,6 +101,9 @@ impl Track {
     fn build_search_key(&mut self) {
         self.search_key =
             fold(&format!("{} {} {} {} {}", self.title, self.artist, self.album, self.album_artist, self.genre));
+        self.sort_title = fold(&self.title);
+        self.sort_artist = fold(self.display_artist());
+        self.sort_album = fold(&self.album);
     }
 }
 
@@ -134,17 +145,17 @@ const CACHE_VERSION: u32 = 2;
 
 impl Library {
     pub fn from_tracks(mut tracks: Vec<Track>) -> Self {
-        tracks.sort_by(|a, b| {
-            fold(a.display_artist())
-                .cmp(&fold(b.display_artist()))
-                .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
-                .then_with(|| a.disc_no.unwrap_or(1).cmp(&b.disc_no.unwrap_or(1)))
-                .then_with(|| a.track_no.unwrap_or(0).cmp(&b.track_no.unwrap_or(0)))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
         for t in &mut tracks {
             t.build_search_key();
         }
+        tracks.sort_by(|a, b| {
+            a.sort_artist
+                .cmp(&b.sort_artist)
+                .then_with(|| a.sort_album.cmp(&b.sort_album))
+                .then_with(|| a.disc_no.unwrap_or(1).cmp(&b.disc_no.unwrap_or(1)))
+                .then_with(|| a.track_no.unwrap_or(0).cmp(&b.track_no.unwrap_or(0)))
+                .then_with(|| a.sort_title.cmp(&b.sort_title))
+        });
         let mut lib = Library { tracks, ..Default::default() };
         lib.rebuild_indexes();
         lib
@@ -384,7 +395,7 @@ pub fn read_track(
         if !target.exists() {
             let _ = fs::write(&target, &bytes);
         }
-        track.accent = dominant_color(&bytes);
+        track.accent = cover_accent(&target, &bytes);
         track.cover = Some(target);
     } else if let Some(dir) = path.parent() {
         let entry = folder_covers.entry(dir.to_path_buf()).or_insert_with(|| find_folder_cover(dir));
@@ -412,7 +423,7 @@ fn find_folder_cover(dir: &Path) -> Option<(PathBuf, Option<u32>)> {
         NAMES.iter().position(|n| stem == *n).unwrap_or(NAMES.len())
     });
     let best = candidates.into_iter().next()?;
-    let accent = fs::read(&best).ok().and_then(|b| dominant_color(&b));
+    let accent = fs::read(&best).ok().and_then(|b| cover_accent(&best, &b));
     Some((best, accent))
 }
 
@@ -429,9 +440,30 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Cor e miniaturas de uma capa salva em `target`, calculadas uma única vez por capa:
+/// um álbum de 12 faixas com a mesma arte embutida decodifica a imagem uma vez só.
+fn cover_accent(target: &Path, bytes: &[u8]) -> Option<u32> {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<u32>>>> = std::sync::OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(found) = memo.lock().ok().and_then(|m| m.get(target).copied()) {
+        return found;
+    }
+    let accent = image::load_from_memory(bytes).ok().and_then(|img| {
+        crate::thumbs::generate_from(&img, target);
+        dominant_color_of(&img)
+    });
+    if let Ok(mut m) = memo.lock() {
+        m.insert(target.to_path_buf(), accent);
+    }
+    accent
+}
+
 /// Cor "de destaque" da capa: média ponderada por saturação, para fugir de tons acinzentados.
 pub fn dominant_color(bytes: &[u8]) -> Option<u32> {
-    let img = image::load_from_memory(bytes).ok()?;
+    dominant_color_of(&image::load_from_memory(bytes).ok()?)
+}
+
+pub fn dominant_color_of(img: &image::DynamicImage) -> Option<u32> {
     let small = img.thumbnail(24, 24).to_rgb8();
     let (mut r, mut g, mut b, mut w) = (0f32, 0f32, 0f32, 0f32);
     for p in small.pixels() {

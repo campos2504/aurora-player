@@ -1,5 +1,7 @@
 //! Arrastar e soltar faixas: reordenar a fila e playlists, ou soltar numa playlist da barra lateral.
 
+use std::sync::Arc;
+
 use gpui::{Context, FontWeight, Hsla, Pixels, Point, SharedString, Window, div, prelude::*, px};
 
 use super::theme::Theme;
@@ -19,9 +21,9 @@ pub enum DragSource {
 pub struct DraggedTracks {
     pub source: DragSource,
     /// Linhas arrastadas (na lista da página ou na fila), em ordem de exibição.
-    pub rows: Vec<usize>,
+    pub rows: Arc<[usize]>,
     /// Faixas correspondentes.
-    pub tracks: Vec<usize>,
+    pub tracks: Arc<[usize]>,
     pub label: SharedString,
     pub accent: Hsla,
 }

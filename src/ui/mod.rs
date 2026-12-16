@@ -2,6 +2,7 @@
 
 mod cast_menu;
 mod dnd;
+mod image_lru;
 mod input;
 mod now_playing;
 mod online;
@@ -278,6 +279,12 @@ pub struct Aurora {
     pub accent: Hsla,
     pub target_accent: Hsla,
     window_title: String,
+    /// Última geração de miniaturas vista (redesenha quando novas capas ficam prontas).
+    thumbs_seen: u64,
+    /// Linhas e faixas selecionadas, calculadas uma vez por quadro para o arrasto.
+    pub drag_payload: Option<(Arc<[usize]>, Arc<[usize]>)>,
+    cache_dirty: bool,
+    last_cache_save: Instant,
     dirty: bool,
     last_save: Instant,
     failures: usize,
@@ -370,6 +377,10 @@ impl Aurora {
             accent,
             target_accent: accent,
             window_title: String::new(),
+            thumbs_seen: 0,
+            drag_payload: None,
+            cache_dirty: false,
+            last_cache_save: Instant::now(),
             dirty: false,
             last_save: Instant::now(),
             failures: 0,
@@ -395,6 +406,7 @@ impl Aurora {
         }
         cx.on_app_quit(|app, _| {
             app.persist();
+            app.flush_cache_save();
             crate::fsutil::flush();
             async {}
         })
@@ -536,23 +548,26 @@ impl Aurora {
 
         let (key_sort, asc) = self.sort;
         if key_sort != SortKey::Natural {
-            let cmp_str = |a: &str, b: &str| fold(a).cmp(&fold(b));
-            rows.sort_by(|&a, &b| {
-                let (ta, tb) = (&lib.tracks[a], &lib.tracks[b]);
-                let ord = match key_sort {
-                    SortKey::Title => cmp_str(&ta.title, &tb.title),
-                    SortKey::Artist => cmp_str(ta.display_artist(), tb.display_artist()),
-                    SortKey::Album => cmp_str(&ta.album, &tb.album).then(ta.track_no.cmp(&tb.track_no)),
-                    SortKey::Duration => ta.duration_ms.cmp(&tb.duration_ms),
-                    SortKey::Plays => {
-                        let pa = self.st.play_counts.get(&ta.path).copied().unwrap_or(0);
-                        let pb = self.st.play_counts.get(&tb.path).copied().unwrap_or(0);
-                        pa.cmp(&pb)
-                    }
-                    SortKey::Natural => std::cmp::Ordering::Equal,
-                };
-                if asc { ord } else { ord.reverse() }
-            });
+            if key_sort == SortKey::Plays {
+                // Uma busca no mapa por faixa, não duas por comparação.
+                let plays = |i: usize| self.st.play_counts.get(&lib.tracks[i].path).copied().unwrap_or(0);
+                rows.sort_by_cached_key(|&i| plays(i));
+                if !asc {
+                    rows.reverse();
+                }
+            } else {
+                rows.sort_by(|&a, &b| {
+                    let (ta, tb) = (&lib.tracks[a], &lib.tracks[b]);
+                    let ord = match key_sort {
+                        SortKey::Title => ta.sort_title.cmp(&tb.sort_title),
+                        SortKey::Artist => ta.sort_artist.cmp(&tb.sort_artist),
+                        SortKey::Album => ta.sort_album.cmp(&tb.sort_album).then(ta.track_no.cmp(&tb.track_no)),
+                        SortKey::Duration => ta.duration_ms.cmp(&tb.duration_ms),
+                        SortKey::Plays | SortKey::Natural => std::cmp::Ordering::Equal,
+                    };
+                    if asc { ord } else { ord.reverse() }
+                });
+            }
         }
         // Mesma página, busca e ordem: a seleção acompanha as faixas; senão, é descartada.
         let view = (self.page, self.search.text.clone(), self.sort.0, self.sort.1);
@@ -674,7 +689,10 @@ impl Aurora {
             );
             media.set_playback(Some(playing), start);
         }
-        self.invalidate_rows();
+        // Só "Recentes" depende da faixa atual; reordenar 50 mil linhas a cada troca de faixa travava a UI.
+        if self.page == Page::Recent {
+            self.invalidate_rows();
+        }
         self.mark_dirty();
         cx.notify();
     }
@@ -1503,10 +1521,7 @@ impl Aurora {
                             }
                         }
                         app.analysis = Some((done, total));
-                        if done % 40 < 4 {
-                            let tracks = app.library.tracks.clone();
-                            Library::save_tracks_cache(tracks);
-                        }
+                        app.request_cache_save();
                         true
                     })
                     .unwrap_or(false);
@@ -1517,13 +1532,28 @@ impl Aurora {
             let _ = this.update(cx, |app, cx| {
                 if app.analysis_generation == generation {
                     app.analysis = None;
-                    let tracks = app.library.tracks.clone();
-                    Library::save_tracks_cache(tracks);
+                    app.flush_cache_save();
                     cx.notify();
                 }
             });
         })
         .detach();
+    }
+
+    /// Marca o cache da biblioteca para ser gravado. As gravações são agrupadas (no máximo
+    /// uma por minuto): com 50 mil faixas o cache tem ~30 MB e gravar a cada lote de
+    /// análise significava gigabytes escritos e travadas na interface.
+    pub fn request_cache_save(&mut self) {
+        self.cache_dirty = true;
+    }
+
+    /// Grava agora se houver mudanças pendentes (fim de análise, fim das capas, ao sair).
+    pub fn flush_cache_save(&mut self) {
+        if self.cache_dirty && self.scan.is_none() {
+            self.cache_dirty = false;
+            self.last_cache_save = Instant::now();
+            Library::save_tracks_cache(self.library.tracks.clone());
+        }
     }
 
     // ───────────────────────────── equalizador ─────────────────────────────
@@ -1650,6 +1680,16 @@ impl Aurora {
         let viz_visible = self.page == Page::NowPlaying || self.engine.is_loaded();
         if viz_visible {
             self.spectrum.update(&self.engine.analyzer, playing);
+        }
+
+        if self.cache_dirty && self.last_cache_save.elapsed() > Duration::from_secs(60) {
+            self.flush_cache_save();
+        }
+
+        let thumbs = crate::thumbs::generation();
+        if thumbs != self.thumbs_seen {
+            self.thumbs_seen = thumbs;
+            changed = true;
         }
 
         if !theme::close(self.accent, self.target_accent) {

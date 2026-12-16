@@ -233,6 +233,7 @@ impl Aurora {
     fn covers_idle(&mut self) {
         if self.online.unsaved > 0 {
             self.save_library_cache();
+            self.flush_cache_save();
         }
         if let Some(n) = self.online.batch.take() {
             self.notify_toast(if n == 0 {
@@ -249,8 +250,7 @@ impl Aurora {
             return;
         }
         self.online.unsaved = 0;
-        let tracks = self.library.tracks.clone();
-        Library::save_tracks_cache(tracks);
+        self.request_cache_save();
     }
 
     /// Depois de uma varredura: reaplica as capas já baixadas e enfileira os álbuns que faltam.

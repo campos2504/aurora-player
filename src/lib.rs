@@ -14,6 +14,7 @@ pub mod paths;
 pub mod queue;
 pub mod scrobble;
 pub mod state;
+pub mod thumbs;
 pub mod ui;
 
 use gpui::App;
