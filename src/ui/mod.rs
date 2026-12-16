@@ -295,6 +295,8 @@ pub struct Aurora {
     /// Progresso da medição de loudness em segundo plano (feitas, total).
     pub analysis: Option<(usize, usize)>,
     analysis_generation: u64,
+    /// O cache da biblioteca ainda está sendo lido (fila salva não pode ser sobrescrita).
+    library_loading: bool,
     _tick: Task<()>,
 }
 
@@ -310,14 +312,12 @@ impl Aurora {
             engine.params.set_gain(i, *g);
         }
 
-        let library = Library::load_cache().unwrap_or_default();
+        // O cache da biblioteca (dezenas de MB com 50 mil faixas) é lido em segundo plano;
+        // a fila salva é restaurada quando ele for aplicado (`replace_library`).
+        let library = Library::default();
         let mut queue = Queue::default();
         queue.shuffle = st.shuffle;
         queue.repeat = st.repeat;
-        let restored: Vec<usize> = st.last_queue.iter().filter_map(|p| library.by_path.get(p).copied()).collect();
-        if !restored.is_empty() {
-            queue.restore(restored, st.last_index);
-        }
 
         let tick = cx.spawn(async move |this, cx| {
             loop {
@@ -391,6 +391,7 @@ impl Aurora {
             transition: None,
             analysis: None,
             analysis_generation: 0,
+            library_loading: true,
             st,
             _tick: tick,
         };
@@ -404,11 +405,6 @@ impl Aurora {
             app.notify_toast(format!("“{wanted}” não está disponível · tocando em {}", out.device));
         }
 
-        // Retoma a última faixa (pausada, na mesma posição).
-        if let Some(idx) = app.queue.current() {
-            let pos = Duration::from_millis(app.st.last_position_ms);
-            app.start_track(idx, pos, true, cx);
-        }
         if let Some(msg) = state_warning {
             app.notify_toast(msg);
         }
@@ -420,12 +416,32 @@ impl Aurora {
         })
         .detach();
 
-        if !app.st.folders.is_empty() {
-            app.start_scan(cx);
-        }
-        app.start_analysis(cx);
+        app.load_library_cache(cx);
         app.scrobble_init(cx);
         app
+    }
+
+    /// Lê o cache da biblioteca em segundo plano, aplica-o como uma varredura concluída
+    /// (restaurando a fila e retomando a última faixa, pausada) e só então começa a varredura,
+    /// que parte do cache para não reler as tags.
+    fn load_library_cache(&mut self, cx: &mut Context<Self>) {
+        let task = cx.background_executor().spawn(async { Library::load_cache() });
+        cx.spawn(async move |this, cx| {
+            let lib = task.await;
+            let _ = this.update(cx, |app, cx| {
+                app.library_loading = false;
+                match lib {
+                    // Uma varredura pedida enquanto o cache carregava já trouxe algo mais novo.
+                    Some(lib) if app.library.tracks.is_empty() => app.replace_library(lib, false, cx),
+                    _ => app.start_analysis(cx),
+                }
+                if !app.st.folders.is_empty() {
+                    app.start_scan(cx);
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub fn theme(&self) -> Theme {
@@ -468,13 +484,19 @@ impl Aurora {
 
     fn persist(&mut self) {
         // Antes da biblioteca carregar a fila ainda está vazia: não apaga a fila salva.
-        let queue_pending = self.queue.items.is_empty() && self.scan.is_some();
+        let queue_pending = self.queue.items.is_empty() && (self.scan.is_some() || self.library_loading);
         if !queue_pending {
             self.st.last_queue =
                 self.queue.items.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
             self.st.last_index = self.queue.pos;
         }
-        self.st.last_position_ms = if self.engine.is_loaded() { self.position_ms() } else { 0 };
+        self.st.last_position_ms = if self.engine.is_loaded() {
+            self.position_ms()
+        } else if self.library_loading {
+            self.st.last_position_ms
+        } else {
+            0
+        };
         self.st.shuffle = self.queue.shuffle;
         self.st.repeat = self.queue.repeat;
         self.st.save();
@@ -1411,7 +1433,7 @@ impl Aurora {
                 let _ = this.update(cx, |app, cx| {
                     if app.scan.as_ref().is_some_and(|p| Arc::ptr_eq(p, &progress)) {
                         app.scan = None;
-                        app.replace_library(lib, cx);
+                        app.replace_library(lib, true, cx);
                     }
                 });
             }
@@ -1420,7 +1442,7 @@ impl Aurora {
         cx.notify();
     }
 
-    fn replace_library(&mut self, lib: Library, cx: &mut Context<Self>) {
+    fn replace_library(&mut self, lib: Library, announce: bool, cx: &mut Context<Self>) {
         let old_paths: Vec<PathBuf> = self.library.tracks.iter().map(|t| t.path.clone()).collect();
         let map = |i: usize| old_paths.get(i).and_then(|p| lib.by_path.get(p).copied());
         let had_queue = !self.queue.items.is_empty();
@@ -1470,7 +1492,9 @@ impl Aurora {
         self.online_library_replaced(cx);
         self.invalidate_rows();
         self.start_analysis(cx);
-        self.notify_toast(format!("Biblioteca atualizada · {}", widgets::plural(n, "faixa", "faixas")));
+        if announce {
+            self.notify_toast(format!("Biblioteca atualizada · {}", widgets::plural(n, "faixa", "faixas")));
+        }
 
         if self.now.is_none()
             && !self.engine.is_loaded()
@@ -1568,7 +1592,7 @@ impl Aurora {
 
     /// Grava agora se houver mudanças pendentes (fim de análise, fim das capas, ao sair).
     pub fn flush_cache_save(&mut self) {
-        if self.cache_dirty && self.scan.is_none() {
+        if self.cache_dirty && self.scan.is_none() && !self.library_loading {
             self.cache_dirty = false;
             self.last_cache_save = Instant::now();
             Library::save_tracks_cache(self.library.tracks.clone());
