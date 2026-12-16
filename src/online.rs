@@ -25,7 +25,7 @@ pub fn user_agent() -> String {
     format!("Aurora/{} (https://github.com/pcmiranda/aurora-player)", env!("CARGO_PKG_VERSION"))
 }
 
-fn agent() -> &'static ureq::Agent {
+pub(crate) fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         // ring compila sem CMake/NASM em todos os sistemas; a falta de troca de chaves pós-quântica
@@ -380,7 +380,7 @@ pub fn fetch_cover(q: &CoverQuery) -> Result<Option<Vec<u8>>, ureq::Error> {
     }
 }
 
-fn download(url: &str) -> Result<Vec<u8>, ureq::Error> {
+pub(crate) fn download(url: &str) -> Result<Vec<u8>, ureq::Error> {
     agent().get(url).call()?.body_mut().with_config().limit(MAX_IMAGE_BYTES).read_to_vec()
 }
 
@@ -404,7 +404,7 @@ fn itunes_cover(q: &CoverQuery) -> Result<Option<Vec<u8>>, ureq::Error> {
 }
 
 /// O MusicBrainz pede no máximo 1 requisição por segundo.
-fn musicbrainz_throttle() {
+pub(crate) fn musicbrainz_throttle() {
     static LAST: Mutex<Option<Instant>> = Mutex::new(None);
     let mut last = LAST.lock().unwrap_or_else(|e| e.into_inner());
     if let Some(at) = *last {

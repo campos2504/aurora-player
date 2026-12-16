@@ -48,6 +48,8 @@ pub struct PersistedState {
     pub dynamic_accent: bool,
     /// Buscar letras e capas que faltam na internet (LRCLIB, iTunes, MusicBrainz).
     pub online_metadata: bool,
+    /// Observar as pastas e atualizar a biblioteca sozinho.
+    pub auto_update: bool,
     pub playlists: Vec<Playlist>,
     pub favorites: HashSet<PathBuf>,
     pub play_counts: HashMap<PathBuf, u32>,
@@ -75,6 +77,7 @@ impl Default for PersistedState {
             eq_preset: "Flat".into(),
             dynamic_accent: true,
             online_metadata: true,
+            auto_update: true,
             playlists: Vec::new(),
             favorites: HashSet::new(),
             play_counts: HashMap::new(),

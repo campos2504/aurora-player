@@ -12,7 +12,9 @@ pub mod online;
 pub mod paths;
 pub mod queue;
 pub mod state;
+pub mod tagedit;
 pub mod ui;
+pub mod watch;
 
 use gpui::App;
 

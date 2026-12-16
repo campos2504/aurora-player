@@ -943,6 +943,7 @@ impl Aurora {
                         .on_click(cx.listener(|this, _, _, cx| this.start_scan(cx))),
                 ),
         );
+        folders = folders.child(self.render_watch_toggle(theme, cx));
 
         let toggle_row = |id: &'static str,
                           label: &'static str,
@@ -1097,6 +1098,7 @@ impl Aurora {
             (format!("{mod_key} L"), "Favoritar a atual"),
             (format!("{mod_key} 1 / 2 / 3"), "Biblioteca / Tocando agora / Fila"),
             (format!("{mod_key} O"), "Adicionar pasta"),
+            (format!("{mod_key} I"), "Editar informações da seleção"),
             (format!("{mod_key} A"), "Selecionar todas as faixas da lista"),
             ("↑ / ↓ · Shift".to_string(), "Mover / estender a seleção"),
             ("Enter".to_string(), "Tocar a seleção"),

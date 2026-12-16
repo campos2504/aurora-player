@@ -24,6 +24,8 @@ rustfft = "6.4"
 lofty = "0.26"
 image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp", "bmp", "gif"] }
 walkdir = "2.5"
+# Atualização automática da biblioteca (observa as pastas).
+notify = "9"
 
 anyhow = "1"
 log = "0.4"
