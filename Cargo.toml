@@ -1,6 +1,6 @@
 [package]
 name = "aurora-player"
-version = "0.1.0"
+version = "0.1.1"
 edition = "2024"
 description = "Aurora — player de música universal, moderno e glassy, feito em Rust + GPUI"
 license = "MIT"
