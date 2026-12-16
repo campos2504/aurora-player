@@ -14,10 +14,8 @@ name = "aurora-player"
 path = "src/main.rs"
 
 [dependencies]
-gpui = "=0.3.0"
-# runtime_shaders: compila os shaders na abertura (sem exigir o compilador Metal do Xcode).
-# font-kit: necessário para desenhar texto no macOS. x11 + wayland: janelas no Linux.
-gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit", "x11", "wayland"] }
+# Spike mobile: gpui-pre (snapshots do gpui do Zed no crates.io) é o que o gpui-mobile usa.
+gpui = { package = "gpui-pre", version = "=0.3.12", default-features = false }
 
 # Áudio: saída (cpal) + decodificação de praticamente todos os formatos (symphonia).
 rodio = { version = "0.23.0", default-features = false, features = ["playback", "symphonia-all"] }
@@ -48,6 +46,13 @@ tiny_http = "0.12"
 # (Keychain, Credential Manager, Secret Service via zbus — sem libdbus).
 md-5 = "0.11"
 keyring = "4"
+
+# Desktop: plataforma nativa do gpui (macOS/Windows/Linux).
+[target.'cfg(not(target_os = "android"))'.dependencies]
+gpui = { package = "gpui-pre", version = "=0.3.12", features = ["font-kit", "x11", "wayland"] }
+# runtime_shaders: compila os shaders na abertura (sem exigir o compilador Metal do Xcode).
+# font-kit: necessário para desenhar texto no macOS. x11 + wayland: janelas no Linux.
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["runtime_shaders", "font-kit", "x11", "wayland"] }
 
 # Integração com o sistema (teclas de mídia, "Now Playing", MPRIS, SMTC)
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]
@@ -111,9 +116,9 @@ strip = true
 opt-level = 2
 
 [dev-dependencies]
-gpui = { version = "=0.3.0", features = ["test-support"] }
+gpui = { package = "gpui-pre", version = "=0.3.12", features = ["test-support"] }
 # Captura de tela sem janela (teste `screenshots`, ignorado por padrão).
-gpui_platform = { version = "=0.3.0", features = ["runtime_shaders", "font-kit", "test-support", "bench-support"] }
+gpui_platform = { package = "gpui-pre-platform", version = "=0.3.12", features = ["runtime_shaders", "font-kit", "test-support", "bench-support"] }
 
 [[test]]
 name = "screenshots"

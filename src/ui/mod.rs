@@ -1564,18 +1564,17 @@ pub fn open_window(cx: &mut App) {
         app_id: Some(crate::paths::APP_ID.to_string()),
         ..Default::default()
     };
-    let opening = cx.open_window(options, |window, cx| cx.new(|cx| Aurora::new(window, cx)));
-    cx.spawn(async move |cx| match opening.await {
+    // gpui-pre: `open_window` é síncrono (o gpui 0.3.0 devolvia um future).
+    match cx.open_window(options, |window, cx| cx.new(|cx| Aurora::new(window, cx))) {
         Ok(handle) => {
-            cx.update(|cx| cx.activate(true));
+            cx.activate(true);
             if let Err(err) = handle.update(cx, |_: &mut Aurora, window, _| window.activate_window()) {
                 log::warn!("não foi possível ativar a janela: {err:#}");
             }
         }
         Err(err) => {
             log::error!("não foi possível abrir a janela: {err:#}");
-            cx.update(|cx| cx.quit());
+            cx.quit();
         }
-    })
-    .detach();
+    }
 }
