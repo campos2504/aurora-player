@@ -36,7 +36,6 @@ macro_rules! delegate_source {
 }
 pub(crate) use delegate_source;
 
-use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -112,10 +111,10 @@ pub fn extension(path: &Path) -> Option<String> {
 /// Decodificador do arquivo inteiro, escolhido pela extensão.
 pub fn open_file(path: &Path) -> Result<BoxedSource> {
     if dsd::is_dsd(path) {
-        let file = File::open(path).with_context(|| format!("abrindo {}", path.display()))?;
+        let file = crate::library_source::open_file(path).with_context(|| format!("abrindo {}", path.display()))?;
         return Ok(Box::new(dsd::DsdSource::new(file)?));
     }
-    let file = File::open(path).with_context(|| format!("abrindo {}", path.display()))?;
+    let file = crate::library_source::open_file(path).with_context(|| format!("abrindo {}", path.display()))?;
     let len = file.metadata().map(|m| m.len()).unwrap_or(0);
     let mut builder = Decoder::builder()
         .with_data(BufReader::with_capacity(256 * 1024, file))

@@ -83,6 +83,9 @@ pub struct Track {
     /// `None` = até o fim do arquivo.
     #[serde(default)]
     pub cue_end_ms: Option<u64>,
+    /// Id da faixa no MediaStore (biblioteca do aparelho, no Android): acompanha arquivos movidos.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub media_id: Option<u64>,
 }
 
 /// Artista do álbum usado para coletâneas sem "artista do álbum" definido.
@@ -553,7 +556,7 @@ pub fn read_track(
     let mut track = Track { path: path.to_path_buf(), title: file_stem, format, modified, ..Default::default() };
 
     let mut embedded_cover: Option<(Vec<u8>, &'static str)> = None;
-    match lofty::read_from_path(path) {
+    match crate::library_source::read_tags(path) {
         Ok(tagged) => {
             let props = tagged.properties();
             track.duration_ms = props.duration().as_millis() as u64;
@@ -600,21 +603,31 @@ pub fn read_track(
     }
 
     if let Some((bytes, ext)) = embedded_cover {
-        let name = format!("{:016x}.{ext}", fnv1a(&bytes));
-        let target = covers_dir.join(name);
-        if !target.exists() {
-            let _ = fs::write(&target, &bytes);
-        }
-        track.accent = cover_accent(&target, &bytes);
-        track.cover = Some(target);
+        let (cover, accent) = store_cover(&bytes, ext, covers_dir);
+        track.cover = Some(cover);
+        track.accent = accent;
     } else if let Some(dir) = path.parent() {
-        let entry = folder_covers.entry(dir.to_path_buf()).or_insert_with(|| find_folder_cover(dir));
+        let entry = folder_covers.entry(dir.to_path_buf()).or_insert_with(|| {
+            find_folder_cover(dir).or_else(|| {
+                crate::library_source::system_cover(path).map(|bytes| store_cover(&bytes, "jpg", covers_dir))
+            })
+        });
         if let Some((cover, accent)) = entry.clone() {
             track.cover = Some(cover);
             track.accent = accent;
         }
     }
     track
+}
+
+/// Guarda a imagem de uma capa no cache (nome pelo conteúdo) e calcula a cor e as miniaturas.
+fn store_cover(bytes: &[u8], ext: &str, covers_dir: &Path) -> (PathBuf, Option<u32>) {
+    let target = covers_dir.join(format!("{:016x}.{ext}", fnv1a(bytes)));
+    if !target.exists() {
+        let _ = fs::write(&target, bytes);
+    }
+    let accent = cover_accent(&target, bytes);
+    (target, accent)
 }
 
 fn find_folder_cover(dir: &Path) -> Option<(PathBuf, Option<u32>)> {

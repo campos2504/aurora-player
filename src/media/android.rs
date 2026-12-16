@@ -15,7 +15,7 @@ use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::Duration;
 
 use jni::objects::{Global, JClass, JObject, JValue};
-use jni::{Env, JavaVM, jni_sig, jni_str};
+use jni::{Env, jni_sig, jni_str};
 
 use super::MediaCommand;
 
@@ -50,7 +50,7 @@ pub struct SystemMedia {
 
 impl SystemMedia {
     pub fn new(_hwnd: Option<*mut c_void>) -> Option<Self> {
-        if ndk_context::android_context().vm().is_null() {
+        if crate::android::vm().is_none() {
             log::warn!("controles de mídia indisponíveis: sem JavaVM");
             return None;
         }
@@ -111,13 +111,10 @@ fn millis(d: Duration) -> i64 {
 
 /// Thread da ponte: conecta-se à JVM uma vez e repassa as atualizações para o Java.
 fn bridge_thread(updates: Receiver<Update>) {
-    let ctx = ndk_context::android_context();
-    // SAFETY: o `android-activity` registra no `ndk-context` a JavaVM do processo, válida até o fim.
-    let vm = unsafe { JavaVM::from_raw(ctx.vm().cast()) };
+    let Some(vm) = crate::android::vm() else { return };
     let class = vm.attach_current_thread(|env| -> jni::errors::Result<_> {
-        // SAFETY: referência global ao `Application`, mantida pelo `android-activity`.
-        let app = unsafe { JObject::from_raw(env, ctx.context().cast()) };
-        let class = load_bridge_class(env, &app)?;
+        let app = crate::android::app_context(env);
+        let class = crate::android::load_app_class(env, BRIDGE_CLASS)?;
         env.call_static_method(
             &class,
             jni_str!("init"),
@@ -145,22 +142,6 @@ fn bridge_thread(updates: Receiver<Update>) {
     }) {
         log::warn!("controles de mídia: {err}");
     }
-}
-
-/// Da thread nativa o `FindClass` só enxerga as classes do sistema: usa o class loader do app.
-fn load_bridge_class<'local>(env: &mut Env<'local>, app: &JObject<'_>) -> jni::errors::Result<JClass<'local>> {
-    let loader = env.call_method(app, jni_str!("getClassLoader"), jni_sig!("()Ljava/lang/ClassLoader;"), &[])?.l()?;
-    let name = env.new_string(BRIDGE_CLASS)?;
-    let class = env
-        .call_method(
-            &loader,
-            jni_str!("loadClass"),
-            jni_sig!("(Ljava/lang/String;)Ljava/lang/Class;"),
-            &[JValue::Object(&name)],
-        )?
-        .l()?;
-    // SAFETY: `loadClass` devolve um `java.lang.Class`.
-    Ok(unsafe { JClass::from_raw(env, class.into_raw()) })
 }
 
 fn apply(env: &mut Env<'_>, class: &Global<JClass<'static>>, update: Update) -> jni::errors::Result<()> {

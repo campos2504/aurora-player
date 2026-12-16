@@ -128,7 +128,7 @@ pub fn probe<R: Read + Seek>(r: &mut R) -> Result<DsdInfo> {
 }
 
 pub fn probe_path(path: &Path) -> Option<DsdInfo> {
-    let mut file = std::fs::File::open(path).ok()?;
+    let mut file = crate::library_source::open_file(path).ok()?;
     probe(&mut file).map_err(|e| log::debug!("DSD {}: {e}", path.display())).ok()
 }
 

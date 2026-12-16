@@ -144,6 +144,11 @@ impl Aurora {
     }
 
     pub fn open_tag_editor(&mut self, tracks: Vec<TrackIx>, window: &mut Window, cx: &mut Context<Self>) {
+        if !crate::library_source::CAN_EDIT_TAGS {
+            self.notify_toast("Editar informações ainda não está disponível no Android");
+            cx.notify();
+            return;
+        }
         let mut seen = std::collections::HashSet::new();
         let picked: Vec<&Track> =
             tracks.iter().filter_map(|&i| self.track(i)).filter(|t| seen.insert(t.path.clone())).collect();

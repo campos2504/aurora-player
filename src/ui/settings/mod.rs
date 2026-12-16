@@ -1,6 +1,8 @@
 //! Página de ajustes: um card por assunto. Os cards de saída de áudio, internet e scrobbling
 //! (e a opção de atualização automática) são desenhados pelos módulos donos desses recursos.
+//! A biblioteca é "Pastas da biblioteca" no desktop e "Músicas do aparelho" no Android.
 
+mod device_library;
 mod library_folders;
 mod playback;
 mod shortcuts;
@@ -29,7 +31,13 @@ impl Aurora {
                     .child(page_kicker("Aurora", theme))
                     .child(page_title("Ajustes", if self.layout.compact { 32.0 } else { 40.0 })),
             )
-            .child(self.render_folders_card(theme, cx))
+            .map(|el| {
+                if crate::library_source::DEVICE_LIBRARY {
+                    el.child(self.render_device_library_card(theme, cx))
+                } else {
+                    el.child(self.render_folders_card(theme, cx))
+                }
+            })
             .child(self.render_playback_card(theme, cx))
             .child(self.render_output_card(theme, cx))
             .child(self.render_internet_card(theme, cx))

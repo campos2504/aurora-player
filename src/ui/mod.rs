@@ -45,6 +45,7 @@ use crate::audio::{AudioEngine, EngineEvent};
 use crate::dsp::{EQ_BANDS, Spectrum};
 use crate::equalizer::{EqPreset, Equalizer};
 use crate::library::{self, Library, Track, TrackIx, TrackRemap};
+use crate::library_source;
 use crate::library_store::{AnalysisJob, LibraryStore};
 use crate::loudness;
 use crate::lyrics::{self, Lyrics};
@@ -361,12 +362,17 @@ impl Aurora {
             let lib = task.await;
             let _ = this.update(cx, |app, cx| {
                 app.store.loading = false;
+                let source = app.library_source();
+                let ready = app.source_ready(&source);
+                // Sem permissão para ler o aparelho, as faixas do cache não tocariam: fica a tela
+                // que pede o acesso.
+                let usable = ready || matches!(source, library_source::Source::Folders(_));
                 match lib {
                     // Uma varredura pedida enquanto o cache carregava já trouxe algo mais novo.
-                    Some(lib) if app.store.library.tracks.is_empty() => app.replace_library(lib, false, cx),
+                    Some(lib) if usable && app.store.library.tracks.is_empty() => app.replace_library(lib, false, cx),
                     _ => app.start_analysis(cx),
                 }
-                if !app.st.folders.is_empty() {
+                if ready {
                     app.start_scan(cx);
                 }
                 cx.notify();
@@ -1264,14 +1270,17 @@ impl Aurora {
     }
 
     pub fn start_scan(&mut self, cx: &mut Context<Self>) {
+        let source = self.library_source();
+        if !self.source_ready(&source) && matches!(source, library_source::Source::Device(_)) {
+            return;
+        }
         let progress = self.store.begin_scan();
-        let folders = self.st.folders.clone();
         let previous: HashMap<PathBuf, Track> =
             self.store.library.tracks.iter().map(|t| (t.path.clone(), t.clone())).collect();
         let task = cx.background_executor().spawn({
             let progress = progress.clone();
             async move {
-                let tracks = library::scan(&folders, &previous, progress.clone());
+                let tracks = source.scan(&previous, progress.clone())?;
                 if progress.cancel.load(Ordering::Relaxed) {
                     return None;
                 }
@@ -1281,13 +1290,16 @@ impl Aurora {
             }
         });
         cx.spawn(async move |this, cx| {
-            if let Some(lib) = task.await {
-                let _ = this.update(cx, |app, cx| {
-                    if app.store.finish_scan(&progress) {
-                        app.replace_library(lib, true, cx);
+            let lib = task.await;
+            let _ = this.update(cx, |app, cx| {
+                // `None` sem cancelamento: a fonte não pôde ser lida; a biblioteca atual fica.
+                if app.store.finish_scan(&progress) {
+                    match lib {
+                        Some(lib) => app.replace_library(lib, true, cx),
+                        None => cx.notify(),
                     }
-                });
-            }
+                }
+            });
         })
         .detach();
         cx.notify();

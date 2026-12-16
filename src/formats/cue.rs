@@ -202,7 +202,7 @@ pub fn embedded(path: &Path) -> Option<CueSheet> {
     use lofty::config::ParseOptions;
     use lofty::file::AudioFile;
     use lofty::flac::FlacFile;
-    let mut file = fs::File::open(path).ok()?;
+    let mut file = crate::library_source::open_file(path).ok()?;
     let flac = FlacFile::read_from(&mut file, ParseOptions::new().read_properties(false).read_cover_art(false)).ok()?;
     let text = flac.vorbis_comments()?.get("CUESHEET")?;
     let sheet = parse(text);

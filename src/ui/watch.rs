@@ -1,5 +1,6 @@
-//! Atualização incremental da biblioteca na interface: observador das pastas, aplicação das
-//! mudanças (também usada pelo editor de tags) e o ajuste "Atualizar a biblioteca automaticamente".
+//! Atualização incremental da biblioteca na interface: observador da fonte (pastas no desktop,
+//! MediaStore no Android), aplicação das mudanças (também usada pelo editor de tags), a
+//! permissão de leitura das músicas do aparelho e o ajuste "Atualizar a biblioteca automaticamente".
 
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
@@ -9,30 +10,65 @@ use gpui::{AnyElement, Context, prelude::*};
 use super::theme::Theme;
 use super::widgets::toggle_row;
 use super::*;
+use crate::library_source::{self, Access, Changes, Source, Watcher};
 use crate::paths;
-use crate::watch::{self, ChangeSet, LibraryWatcher, Update};
+use crate::watch::{self, Update};
 
-#[derive(Default)]
 pub struct WatchState {
-    watcher: Option<LibraryWatcher>,
-    /// Pastas do observador atual (ou do que está sendo criado).
-    roots: Vec<PathBuf>,
+    watcher: Option<Watcher>,
+    /// Fonte do observador atual (ou do que está sendo criado).
+    source: Option<Source>,
     creating: bool,
     /// Uma atualização incremental em andamento.
     busy: bool,
+    /// Permissão de leitura das músicas do aparelho (sempre concedida no desktop).
+    pub access: Access,
+    access_seen: u64,
+    access_checked: Instant,
+}
+
+impl Default for WatchState {
+    fn default() -> Self {
+        Self {
+            watcher: None,
+            source: None,
+            creating: false,
+            busy: false,
+            access: library_source::access(),
+            access_seen: library_source::access_events(),
+            access_checked: Instant::now(),
+        }
+    }
 }
 
 impl Aurora {
-    /// Chamado pelo `tick`: mantém o observador em dia com as pastas e aplica as mudanças acumuladas.
+    /// De onde vêm as faixas agora (pastas dos ajustes ou biblioteca do aparelho).
+    pub(super) fn library_source(&self) -> Source {
+        Source::from_state(&self.st)
+    }
+
+    /// Há o que varrer: pastas configuradas ou permissão concedida.
+    pub(super) fn source_ready(&self, source: &Source) -> bool {
+        match source {
+            Source::Folders(folders) => !folders.is_empty(),
+            Source::Device(_) => self.watch.access == Access::Granted,
+        }
+    }
+
+    /// Chamado pelo `tick`: acompanha a permissão, mantém o observador em dia com a fonte e
+    /// aplica as mudanças acumuladas.
     pub(super) fn watch_tick(&mut self, cx: &mut Context<Self>) {
-        if !self.st.auto_update || self.st.folders.is_empty() {
-            if self.watch.watcher.is_some() || !self.watch.roots.is_empty() {
-                self.watch = WatchState { busy: self.watch.busy, ..Default::default() };
+        self.refresh_access(cx);
+        let source = self.library_source();
+        if !self.st.auto_update || !self.source_ready(&source) {
+            if self.watch.watcher.is_some() || self.watch.source.is_some() {
+                self.watch.watcher = None;
+                self.watch.source = None;
             }
             return;
         }
-        if self.watch.roots != self.st.folders && !self.watch.creating {
-            self.create_watcher(cx);
+        if self.watch.source.as_ref() != Some(&source) && !self.watch.creating {
+            self.create_watcher(source, cx);
             return;
         }
         // Durante a varredura completa, os eventos esperam (ela já vai trazer o estado novo).
@@ -40,23 +76,48 @@ impl Aurora {
             return;
         }
         let Some(changes) = self.watch.watcher.as_mut().and_then(|w| w.poll(watch::DEBOUNCE)) else { return };
-        self.start_incremental_update(changes, cx);
+        self.start_incremental_update(source, changes, cx);
     }
 
-    fn create_watcher(&mut self, cx: &mut Context<Self>) {
-        let folders = self.st.folders.clone();
+    /// Relê a permissão quando o Android avisa (diálogo respondido, volta dos Ajustes) e, sem
+    /// ela, a cada segundo (pode ser concedida por fora). Concedida: varre o aparelho.
+    fn refresh_access(&mut self, cx: &mut Context<Self>) {
+        let events = library_source::access_events();
+        let poll = self.watch.access != Access::Granted && self.watch.access_checked.elapsed() > Duration::from_secs(1);
+        if events == self.watch.access_seen && !poll {
+            return;
+        }
+        self.watch.access_seen = events;
+        self.watch.access_checked = Instant::now();
+        let access = library_source::access();
+        if access != self.watch.access {
+            log::info!("acesso às músicas do aparelho: {access:?}");
+            self.watch.access = access;
+            if access == Access::Granted {
+                self.start_scan(cx);
+            }
+            cx.notify();
+        }
+    }
+
+    fn create_watcher(&mut self, source: Source, cx: &mut Context<Self>) {
         self.watch.watcher = None;
-        self.watch.roots = folders.clone();
+        self.watch.source = Some(source.clone());
         self.watch.creating = true;
         // No Linux o inotify percorre a árvore inteira: melhor fora da thread da interface.
-        let task = cx.background_executor().spawn(async move { LibraryWatcher::new(folders) });
+        let task = cx.background_executor().spawn({
+            let source = source.clone();
+            async move { Watcher::new(&source) }
+        });
         cx.spawn(async move |this, cx| {
             let watcher = task.await;
             let _ = this.update(cx, |app, _| {
                 app.watch.creating = false;
-                if app.st.auto_update && app.watch.roots.as_slice() == watcher.roots() {
-                    for (path, err) in &watcher.failed {
-                        log::warn!("sem atualização automática para {}: {err}", path.display());
+                if app.st.auto_update && app.watch.source.as_ref() == Some(&source) {
+                    if let Watcher::Files(w) = &watcher {
+                        for (path, err) in &w.failed {
+                            log::warn!("sem atualização automática para {}: {err}", path.display());
+                        }
                     }
                     app.watch.watcher = Some(watcher);
                 }
@@ -65,13 +126,12 @@ impl Aurora {
         .detach();
     }
 
-    fn start_incremental_update(&mut self, changes: ChangeSet, cx: &mut Context<Self>) {
-        let relevant = watch::relevant_tracks(&self.store.library.tracks, &changes);
-        let roots = self.st.folders.clone();
+    fn start_incremental_update(&mut self, source: Source, changes: Changes, cx: &mut Context<Self>) {
+        let relevant = source.relevant_tracks(&self.store.library.tracks, &changes);
         self.watch.busy = true;
         let task = cx
             .background_executor()
-            .spawn(async move { watch::compute_update(&changes, &relevant, &roots, &paths::covers_dir()) });
+            .spawn(async move { source.compute_update(&changes, &relevant, &paths::covers_dir()) });
         cx.spawn(async move |this, cx| {
             let update = task.await;
             let _ = this.update(cx, |app, cx| {
@@ -195,12 +255,14 @@ impl Aurora {
 
     pub(super) fn render_watch_toggle(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let on = self.st.auto_update;
-        let failed = self.watch.watcher.as_ref().map_or(0, |w| w.failed.len());
+        let failed = self.watch.watcher.as_ref().map_or(0, Watcher::failed);
         let hint = if on && failed > 0 {
             format!(
                 "{} não pode ser observada (unidade de rede ou limite do sistema): use “Reescanear”.",
                 widgets::plural(failed, "pasta", "pastas")
             )
+        } else if library_source::DEVICE_LIBRARY {
+            "Músicas adicionadas, alteradas, movidas ou apagadas no aparelho entram sozinhas.".to_string()
         } else {
             "Músicas adicionadas, alteradas, movidas ou apagadas nas pastas entram sozinhas.".to_string()
         };

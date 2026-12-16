@@ -1,5 +1,7 @@
 //! Aurora — player de música universal para macOS, Windows e Linux, em Rust + GPUI.
 
+#[cfg(target_os = "android")]
+mod android;
 pub mod assets;
 pub mod audio;
 pub mod cast;
@@ -10,6 +12,7 @@ pub mod folders;
 pub mod formats;
 pub mod fsutil;
 pub mod library;
+pub mod library_source;
 pub mod library_store;
 pub mod loudness;
 pub mod lyrics;

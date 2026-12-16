@@ -14,6 +14,8 @@ import java.lang.ref.WeakReference;
  * - "Voltar" sem nada para fechar no app manda a tarefa para o fundo em vez de destruir a
  *   Activity (o gpui-mobile encerra o app Rust junto com ela, o que pararia a música).
  * - Pede a permissão de notificações (Android 13+) na primeira reprodução.
+ * - Repassa o resultado do pedido de acesso às músicas e a volta ao app para a
+ *   {@link AuroraLibrary} (o pedido em si parte da tela de boas-vindas, no Rust).
  * - Ao ser destruída (ex.: removida dos recentes), encerra o serviço de mídia.
  */
 public class AuroraActivity extends GpuiActivity {
@@ -24,6 +26,20 @@ public class AuroraActivity extends GpuiActivity {
     protected void onResume() {
         super.onResume();
         sResumed = new WeakReference<>(this);
+        AuroraLibrary.onResume();
+    }
+
+    @Override
+    public void onRequestPermissionsResult(int requestCode, String[] permissions, int[] grantResults) {
+        super.onRequestPermissionsResult(requestCode, permissions, grantResults);
+        if (requestCode == AuroraLibrary.REQUEST_CODE) {
+            AuroraLibrary.onPermissionResult(this, permissions, grantResults);
+        }
+    }
+
+    /** A Activity em primeiro plano, se houver. */
+    static AuroraActivity resumed() {
+        return sResumed.get();
     }
 
     @Override

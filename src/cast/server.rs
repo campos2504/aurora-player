@@ -1,7 +1,6 @@
 //! Servidor HTTP mínimo que entrega ao Chromecast só a faixa transmitida no momento (e a capa),
 //! em URLs com token aleatório. Suporta `Range`, que o receptor usa para buscar posições.
 
-use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
@@ -141,7 +140,7 @@ fn is_alac(path: &Path) -> bool {
     use lofty::config::ParseOptions;
     use lofty::file::AudioFile;
     use lofty::mp4::{Mp4Codec, Mp4File};
-    let Ok(file) = File::open(path) else { return false };
+    let Ok(file) = crate::library_source::open_file(path) else { return false };
     let mut reader = io::BufReader::new(file);
     let options = ParseOptions::new().read_tags(false).read_cover_art(false);
     Mp4File::read_from(&mut reader, options).is_ok_and(|f| f.properties().codec() == Some(Mp4Codec::ALAC))
@@ -211,7 +210,7 @@ fn handle(request: Request, current: &Mutex<Option<Served>>) {
         let _ = request.respond(status(404));
         return;
     };
-    let Ok(mut file) = File::open(&file_path) else {
+    let Ok(mut file) = crate::library_source::open_file(&file_path) else {
         let _ = request.respond(status(404));
         return;
     };
@@ -249,6 +248,7 @@ fn handle(request: Request, current: &Mutex<Option<Served>>) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs::File;
     use std::io::Write;
     use std::net::TcpStream;
     use std::time::Duration;

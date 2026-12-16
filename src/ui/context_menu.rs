@@ -131,14 +131,15 @@ impl Aurora {
                 move |this, _| this.toggle_favorites(&tracks)
             })
             .into_any_element(),
-            menu_item("m-tags", Some(Icon::Tag), "Editar informações…".to_string(), false, theme)
-                .on_click(cx.listener({
-                    let tracks = tracks.clone();
-                    move |this, _, window, cx| this.open_tag_editor(tracks.clone(), window, cx)
-                }))
-                .into_any_element(),
             self.render_menu_rating(&tracks, theme, cx).into_any_element(),
         ];
+        // No Android os arquivos são só para leitura (veja `library_source::CAN_EDIT_TAGS`).
+        if crate::library_source::CAN_EDIT_TAGS {
+            let tracks = tracks.clone();
+            let edit = menu_item("m-tags", Some(Icon::Tag), "Editar informações…".to_string(), false, theme)
+                .on_click(cx.listener(move |this, _, window, cx| this.open_tag_editor(tracks.clone(), window, cx)));
+            items.insert(items.len() - 1, edit.into_any_element());
+        }
         if single {
             items.push(separator(theme).into_any_element());
             items.extend(self.menu_navigation_items(tracks[0], theme, cx));
@@ -191,7 +192,8 @@ impl Aurora {
                     .into_any_element(),
             );
         }
-        if let Some(p) = path {
+        // Abrir a pasta não existe no Android.
+        if let Some(p) = path.filter(|_| !crate::library_source::DEVICE_LIBRARY) {
             let label = if cfg!(target_os = "macos") {
                 "Mostrar no Finder"
             } else if cfg!(target_os = "windows") {

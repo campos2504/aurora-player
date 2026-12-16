@@ -15,26 +15,17 @@ fn android_main(app: android_activity::AndroidApp) {
     );
     jni::install_panic_hook();
 
-    // `dirs` não conhece o Android: dados no diretório interno do app e música na pasta
-    // externa específica do app (`/sdcard/Android/data/<pacote>/files/Music`, sem permissão).
+    // `dirs` não conhece o Android: dados no diretório interno do app. As músicas vêm da
+    // biblioteca do aparelho (MediaStore, `aurora_player::library_source`), não de pastas.
     // SAFETY: ainda não há outras threads lendo o ambiente.
     unsafe {
         if let Some(dir) = app.internal_data_path() {
             std::env::set_var("AURORA_DATA_DIR", dir);
         }
-        if let Some(dir) = app.external_data_path() {
-            let music = dir.join("Music");
-            let _ = std::fs::create_dir_all(&music);
-            std::env::set_var("AURORA_MUSIC_DIR", music);
-        }
         // Sem Secret Service/Keystore no spike: segredos em arquivo.
         std::env::set_var("AURORA_SECRETS", "file");
     }
-    log::info!(
-        "android_main: dados em {:?}, música em {:?}",
-        std::env::var("AURORA_DATA_DIR"),
-        std::env::var("AURORA_MUSIC_DIR")
-    );
+    log::info!("android_main: dados em {:?}", std::env::var("AURORA_DATA_DIR"));
 
     // Tela de toque e áreas seguras (barra de status, barra de gestos, recorte), lidas a cada
     // quadro: mudam ao girar a tela.

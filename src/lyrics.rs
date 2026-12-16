@@ -39,7 +39,7 @@ pub fn load(audio: &Path) -> Lyrics {
             }
         }
     }
-    if let Ok(tagged) = lofty::read_from_path(audio) {
+    if let Ok(tagged) = crate::library_source::read_tags(audio) {
         for tag in tagged.tags() {
             let text = tag.get_string(ItemKey::Lyrics).or_else(|| tag.get_string(ItemKey::UnsyncLyrics));
             if let Some(text) = text {

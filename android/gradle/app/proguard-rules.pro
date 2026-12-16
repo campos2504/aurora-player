@@ -12,3 +12,4 @@
 
 # Ponte JNI do Aurora (métodos chamados pelo Rust por nome).
 -keep class dev.aurora.player.AuroraMedia { *; }
+-keep class dev.aurora.player.AuroraLibrary { *; }

@@ -33,6 +33,12 @@ pub struct Playlist {
 #[serde(default)]
 pub struct PersistedState {
     pub folders: Vec<PathBuf>,
+    /// Android (biblioteca do aparelho): incluir áudio que não é música.
+    #[serde(skip_serializing_if = "std::ops::Not::not")]
+    pub device_all_audio: bool,
+    /// Android: pastas de topo deixadas de fora da biblioteca do aparelho.
+    #[serde(skip_serializing_if = "Vec::is_empty")]
+    pub device_excluded: Vec<String>,
     pub volume: f32,
     pub muted: bool,
     pub shuffle: bool,
@@ -77,6 +83,8 @@ impl Default for PersistedState {
     fn default() -> Self {
         Self {
             folders: paths::default_music_dir().into_iter().collect(),
+            device_all_audio: false,
+            device_excluded: Vec::new(),
             volume: 0.8,
             muted: false,
             shuffle: false,
