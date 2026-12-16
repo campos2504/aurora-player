@@ -38,6 +38,9 @@ impl Aurora {
             layers.push(self.backdrop("modal-backdrop", true, cx));
             layers.push(self.render_modal(theme, window, cx));
         }
+        if self.tags.editor.is_some() {
+            layers.push(self.render_tag_editor(theme, window, cx));
+        }
         layers.extend(self.render_smart_layers(theme, window, cx));
         if self.selection.len() > 1 && self.list_len().is_some() {
             layers.push(self.render_selection_pill(theme, cx));
@@ -586,6 +589,12 @@ impl Aurora {
                         }
                     })),
                 )
+                .child(menu_item("m-tags", Some(Icon::Tag), "Editar informações…".to_string(), false, theme).on_click(
+                    cx.listener({
+                        let tracks = tracks.clone();
+                        move |this, _, window, cx| this.open_tag_editor(tracks.clone(), window, cx)
+                    }),
+                ))
                 .child(self.render_menu_rating(&tracks, theme, cx))
                 .when(single, |el| el.child(separator(theme)))
                 .when_some(album, |el, a| {

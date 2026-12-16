@@ -15,8 +15,10 @@ mod rating;
 mod scrobble_settings;
 pub mod selection;
 mod smart_ui;
+mod tag_editor;
 pub mod theme;
 mod view;
+mod watch;
 mod widgets;
 
 use std::collections::HashMap;
@@ -82,6 +84,7 @@ pub const CONTEXT: &str = "Player";
 
 pub fn bind_keys(cx: &mut App) {
     input::bind_keys(cx);
+    tag_editor::bind_keys(cx);
     let ctx = Some(CONTEXT);
     cx.bind_keys([
         KeyBinding::new("space", PlayPause, ctx),
@@ -289,6 +292,8 @@ pub struct Aurora {
     pub sleep: Option<SleepTimer>,
     pub toast: Option<(String, Instant)>,
     pub cast: crate::cast::CastState,
+    pub tags: tag_editor::TagState,
+    pub watch: watch::WatchState,
     pub smart: smart_ui::SmartUi,
     pub audio_out: output_menu::OutputUi,
     pub scrobble: scrobble_settings::ScrobbleState,
@@ -392,6 +397,8 @@ impl Aurora {
             sleep: None,
             toast: None,
             cast: Default::default(),
+            tags: Default::default(),
+            watch: Default::default(),
             smart: Default::default(),
             audio_out: Default::default(),
             scrobble: Default::default(),
@@ -427,6 +434,7 @@ impl Aurora {
             app.notify_toast(msg);
         }
         cx.on_app_quit(|app, _| {
+            app.flush_pending_tag_writes();
             app.persist();
             app.flush_cache_save();
             crate::fsutil::flush();
@@ -1807,6 +1815,9 @@ impl Aurora {
             self.toast = None;
             changed = true;
         }
+
+        self.tags_tick(cx);
+        self.watch_tick(cx);
 
         if self.dirty && self.last_save.elapsed() > Duration::from_secs(3) {
             self.persist();

@@ -18,8 +18,10 @@ pub mod queue;
 pub mod scrobble;
 pub mod smart;
 pub mod state;
+pub mod tagedit;
 pub mod thumbs;
 pub mod ui;
+pub mod watch;
 
 use gpui::App;
 

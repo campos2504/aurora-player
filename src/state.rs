@@ -50,6 +50,8 @@ pub struct PersistedState {
     pub dynamic_accent: bool,
     /// Buscar letras e capas que faltam na internet (LRCLIB, iTunes, MusicBrainz).
     pub online_metadata: bool,
+    /// Observar as pastas e atualizar a biblioteca sozinho.
+    pub auto_update: bool,
     /// Dispositivo de saída escolhido, pelo nome (`None` = padrão do sistema).
     pub output_device: Option<String>,
     /// Sem EQ, normalização, crossfade, velocidade nem volume digital; stream na taxa da faixa.
@@ -89,6 +91,7 @@ impl Default for PersistedState {
             eq_preset: "Flat".into(),
             dynamic_accent: true,
             online_metadata: true,
+            auto_update: true,
             output_device: None,
             bit_perfect: false,
             scrobble: Default::default(),

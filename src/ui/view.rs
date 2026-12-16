@@ -102,11 +102,15 @@ impl Render for Aurora {
             }))
             .on_action(cx.listener(|this, _: &AddFolder, _, cx| this.prompt_add_folder(cx)))
             .on_action(cx.listener(|this, _: &Rescan, _, cx| this.start_scan(cx)))
+            .on_action(
+                cx.listener(|this, _: &super::tag_editor::EditTags, window, cx| this.edit_selection_tags(window, cx)),
+            )
             .on_action(cx.listener(|this, _: &Back, window, cx| {
-                if this.menu.is_some() || this.popover.is_some() || this.modal.is_some() {
+                if this.menu.is_some() || this.popover.is_some() || this.modal.is_some() || this.tags.editor.is_some() {
                     this.menu = None;
                     this.popover = None;
                     this.modal = None;
+                    this.tags.editor = None;
                     cx.notify();
                 } else if this.smart.editor.is_some() || this.smart.confirm_delete.is_some() {
                     this.smart.confirm_delete = None;
@@ -138,7 +142,7 @@ impl Render for Aurora {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if this.modal.is_none() {
+                    if this.modal.is_none() && this.tags.editor.is_none() {
                         window.focus(&this.focus, cx);
                     }
                 }),

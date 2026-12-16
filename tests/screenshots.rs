@@ -196,6 +196,30 @@ fn main() {
     let image = cx.capture_screenshot(window.into()).unwrap();
     composite(&image).save(dir.join("13-queue-dropped.png")).unwrap();
 
+    // Editor de tags: uma faixa e o álbum inteiro (campos diferentes aparecem como "(vários)").
+    for (name, tracks) in [("25-tag-editor", vec![0]), ("26-tag-editor-bulk", vec![0, 1, 2, 3])] {
+        cx.update_window(window.into(), |view, window, cx| {
+            let entity = view.downcast::<Aurora>().unwrap();
+            entity.update(cx, |app, cx| {
+                app.tags.editor = None;
+                app.page = Page::Songs;
+                app.selection.clear();
+                app.open_tag_editor(tracks.clone(), window, cx);
+            });
+        })
+        .unwrap();
+        cx.run_until_parked();
+        std::thread::sleep(std::time::Duration::from_millis(400));
+        cx.run_until_parked();
+        let image = cx.capture_screenshot(window.into()).unwrap();
+        composite(&image).save(dir.join(format!("{name}.png"))).unwrap();
+    }
+
+    cx.update_window(window.into(), |view, _, cx| {
+        view.downcast::<Aurora>().unwrap().update(cx, |app, _| app.tags.editor = None);
+    })
+    .unwrap();
+
     // Editor de regras com o menu de campo aberto (clique real no botão "Gênero").
     cx.update_window(window.into(), |view, window, cx| {
         let entity = view.downcast::<Aurora>().unwrap();
@@ -231,4 +255,110 @@ fn main() {
     }
     let image = cx.capture_screenshot(window.into()).unwrap();
     composite(&image).save(dir.join("24-smart-dropdown.png")).unwrap();
+
+    // Ponta a ponta (altera os arquivos de música!): `AURORA_E2E_TAGS=1`.
+    if std::env::var_os("AURORA_E2E_TAGS").is_some() {
+        e2e_tags_and_watch(&mut cx, window.into(), &dir);
+    }
+}
+
+fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: &std::path::Path) {
+    use std::time::{Duration, Instant};
+    let read = |cx: &mut HeadlessAppContext, f: &dyn Fn(&Aurora) -> bool| {
+        cx.update_window(window, |view, _, cx| f(view.downcast::<Aurora>().unwrap().read(cx))).unwrap()
+    };
+    let wait = |cx: &mut HeadlessAppContext, what: &str, f: &dyn Fn(&Aurora) -> bool| {
+        let start = Instant::now();
+        while !read(cx, f) {
+            if start.elapsed() > Duration::from_secs(30) {
+                read(cx, &|app| {
+                    let albums: Vec<_> = app.library.tracks.iter().map(|t| (&t.album, &t.album_artist)).collect();
+                    eprintln!("editor aberto: {} · aviso: {:?} · {albums:?}", app.tags.editor.is_some(), app.toast);
+                    true
+                });
+                panic!("tempo esgotado: {what}");
+            }
+            std::thread::sleep(Duration::from_millis(100));
+            // O relógio do executor de teste não anda sozinho: o `tick` do app depende dele.
+            cx.advance_clock(Duration::from_millis(100));
+            cx.run_until_parked();
+        }
+        println!("ok: {what} ({:.1} s)", start.elapsed().as_secs_f32());
+    };
+    let keys = |cx: &mut HeadlessAppContext, keys: &str| {
+        for k in keys.split(' ') {
+            let k: &'static str = Box::leak(k.to_string().into_boxed_str());
+            cx.update_window(window, |_, window, cx| {
+                window.dispatch_keystroke(gpui::Keystroke::parse(k).unwrap(), cx);
+            })
+            .unwrap();
+            cx.run_until_parked();
+            // Redesenha para o campo focado registrar o tratador de texto.
+            let _ = cx.capture_screenshot(window);
+        }
+    };
+
+    // Editor em lote do primeiro álbum (foco no Álbum): edita, Tab para "Artista do álbum", Enter salva.
+    cx.update_window(window, |view, window, cx| {
+        view.downcast::<Aurora>().unwrap().update(cx, |app, cx| {
+            app.close_smart_editor(window, cx);
+            app.page = Page::Songs;
+            app.open_tag_editor(vec![0, 1, 2, 3], window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let _ = cx.capture_screenshot(window);
+    keys(cx, "end space d e l u x e tab l u n a enter");
+    let edited = |app: &Aurora| {
+        app.library.tracks.iter().filter(|t| t.album == "Neon Horizons deluxe" && t.album_artist == "luna").count()
+    };
+    // A faixa atual (pausada) fica para depois: o decodificador está com o arquivo aberto.
+    wait(cx, "3 arquivos gravados, a faixa atual adiada", &|app| {
+        app.tags.editor.is_none()
+            && edited(app) == 3
+            && app.toast.as_ref().is_some_and(|(m, _)| m.contains("quando a faixa mudar"))
+    });
+    cx.run_until_parked();
+    let image = cx.capture_screenshot(window).unwrap();
+    composite(&image).save(dir.join("27-tags-saved.png")).unwrap();
+    cx.update_window(window, |view, _, cx| view.downcast::<Aurora>().unwrap().update(cx, |app, cx| app.next(cx)))
+        .unwrap();
+    wait(cx, "faixa adiada gravada depois da troca", &|app| edited(app) == 4);
+
+    let music = read_folder(cx, window);
+    let any = |app: &Aurora, title: &str| app.library.tracks.iter().find(|t| t.title == title).map(|t| t.path.clone());
+    // Arquivo novo na pasta: entra sozinho.
+    let src = cx
+        .update_window(window, |view, _, cx| any(view.downcast::<Aurora>().unwrap().read(cx), "Glass City"))
+        .unwrap()
+        .expect("faixa Glass City");
+    let extra = music.join("extra.mp3");
+    std::fs::copy(&src, &extra).unwrap();
+    wait(cx, "arquivo novo detectado", &|app| app.library.by_path.contains_key(&extra));
+
+    // Renomeado: favoritos acompanham.
+    cx.update_window(window, |view, _, cx| {
+        view.downcast::<Aurora>().unwrap().update(cx, |app, _| {
+            app.st.favorites.insert(src.clone());
+        })
+    })
+    .unwrap();
+    let renamed = src.with_file_name("Glass City (renomeada).mp3");
+    std::fs::rename(&src, &renamed).unwrap();
+    wait(cx, "renomeação detectada e favorito migrado", &|app| {
+        app.library.by_path.contains_key(&renamed)
+            && !app.library.by_path.contains_key(&src)
+            && app.st.favorites.contains(&renamed)
+    });
+
+    // Apagado: sai da biblioteca.
+    std::fs::remove_file(&extra).unwrap();
+    wait(cx, "remoção detectada", &|app| !app.library.by_path.contains_key(&extra));
+    std::fs::rename(&renamed, &src).unwrap();
+    wait(cx, "nome original de volta", &|app| app.library.by_path.contains_key(&src));
+}
+
+fn read_folder(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) -> PathBuf {
+    cx.update_window(window, |view, _, cx| view.downcast::<Aurora>().unwrap().read(cx).st.folders[0].clone()).unwrap()
 }
