@@ -14,7 +14,7 @@ fn composite(image: &image::RgbaImage) -> image::RgbaImage {
     image::RgbaImage::from_fn(w, h, |x, y| {
         let fx = x as f32 / w as f32;
         let fy = y as f32 / h as f32;
-        let bg = [(28.0 + 40.0 * fx) as f32, (22.0 + 18.0 * fy) as f32, (48.0 + 50.0 * (1.0 - fx) * fy) as f32];
+        let bg = [28.0 + 40.0 * fx, 22.0 + 18.0 * fy, 48.0 + 50.0 * (1.0 - fx) * fy];
         let p = image.get_pixel(x, y).0;
         let a = p[3] as f32 / 255.0;
         let mix = |i: usize| (p[i] as f32 + bg[i] * (1.0 - a)).min(255.0) as u8;
@@ -302,7 +302,7 @@ fn shot(
 
 /// Mais telas para comparar antes/depois de mudanças internas (popovers, páginas, diálogos, ajustes).
 fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: &std::path::Path) {
-    use gpui::{Modifiers, PlatformInput, ScrollDelta, ScrollWheelEvent, point};
+    use gpui::{Modifiers, PlatformInput, ScrollDelta, ScrollEvent, point};
 
     for (name, popover) in [
         ("30-popover-speed", Popover::Speed),
@@ -384,7 +384,7 @@ fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: 
     for i in 0..6 {
         cx.update_window(window, |_, window, cx| {
             window.dispatch_event(
-                PlatformInput::Scroll(ScrollWheelEvent {
+                PlatformInput::Scroll(ScrollEvent {
                     position: point(px(900.0), px(500.0)),
                     delta: ScrollDelta::Pixels(point(px(0.0), px(-560.0))),
                     modifiers: Modifiers::default(),
