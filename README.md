@@ -66,6 +66,55 @@ Player de música universal para **macOS, Windows e Linux**, feito em **Rust + [
 | Adicionar pasta | `⌘O` |
 | Voltar / fechar painéis | `Esc` |
 
+## Instalação
+
+Os instaladores de cada versão ficam na página de [Releases](https://github.com/campos2504/aurora-player/releases/latest).
+
+### macOS (Homebrew)
+
+```bash
+brew trust --cask campos2504/tap/aurora-player   # uma vez: o Homebrew exige confiar em taps de terceiros
+brew install --cask campos2504/tap/aurora-player
+```
+
+Ou baixe `Aurora-<versão>-macOS-universal.dmg` (Apple Silicon + Intel), abra e arraste o Aurora para Aplicativos.
+O app tem só assinatura ad-hoc (não é notarizado pela Apple): pelo Homebrew ele já abre direto; pelo DMG, na
+primeira vez o macOS bloqueia — libere em *Ajustes do Sistema → Privacidade e Segurança → Abrir Mesmo Assim*
+(ou rode `xattr -dr com.apple.quarantine /Applications/Aurora.app`).
+
+### Windows
+
+Baixe e execute `Aurora-<versão>-Windows-x64-Setup.exe`. Ele instala para todos os usuários (Program Files) ou só
+para você (sem pedir administrador), cria o atalho no menu Iniciar (e, se quiser, na área de trabalho) e aparece em
+*Aplicativos instalados* para desinstalar. Versões novas instaladas por cima substituem a anterior.
+Prefere sem instalar? Use `Aurora-<versão>-Windows-x64-portable.zip`.
+
+### Linux
+
+Pacotes para **x86_64** e **aarch64** (compilados no Ubuntu 22.04: funcionam no Debian 12+, Ubuntu 22.04+,
+Fedora, etc.):
+
+```bash
+# Debian / Ubuntu
+sudo apt install ./aurora-player_<versão>-1_amd64.deb
+# Fedora / RHEL / openSUSE
+sudo dnf install ./aurora-player-<versão>-1.x86_64.rpm
+# Qualquer distribuição, sem root (instala em ~/.local)
+tar xzf Aurora-<versão>-Linux-x86_64.tar.gz && ./aurora-player-<versão>-x86_64/install.sh
+# Homebrew no Linux
+brew trust --formula campos2504/tap/aurora-player
+brew install campos2504/tap/aurora-player
+```
+
+O Aurora precisa de uma GPU com Vulkan (no Debian/Ubuntu, `mesa-vulkan-drivers`, já recomendado pelo `.deb`).
+
+### Atualizar
+
+- **Homebrew**: `brew update && brew upgrade aurora-player` (ou `brew upgrade --cask aurora-player` no macOS) —
+  o tap é atualizado automaticamente a cada versão publicada.
+- **Windows**: execute o `Setup.exe` da versão nova.
+- **.deb / .rpm**: instale o pacote novo por cima; **tar.gz**: rode o `install.sh` da versão nova.
+
 ## Rodar e compilar
 
 Pré-requisito: [Rust estável](https://rustup.rs).
@@ -90,19 +139,28 @@ docker run --rm -v "$PWD":/src:ro -v aurora-linux-target:/target -v aurora-linux
   ubuntu:24.04 bash /src/scripts/linux-docker-build.sh
 ```
 
+Em seguida, para gerar e conferir os pacotes `.deb`, `.rpm` e `.tar.gz` em `dist/`:
+
+```bash
+docker run --rm -v "$PWD":/src:ro -v aurora-linux-target:/target -v aurora-linux-cargo:/root/.cargo/registry \
+  -v "$PWD/dist":/dist ubuntu:24.04 bash /src/scripts/linux-docker-package.sh
+```
+
 ### Executáveis prontos (GitHub Actions)
 
 O workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) **não roda a cada commit**. Ele só é disparado:
 
 - **manualmente**: aba *Actions* → *Executáveis* → *Run workflow* (os arquivos aparecem como *artifacts* da execução);
-- **por tag de versão**: `git tag v0.1.0 && git push --tags` (os arquivos são anexados à Release).
+- **por tag de versão**: `git tag v0.1.1 && git push --tags` (os arquivos são anexados à Release).
 
-Ele gera:
-- `Aurora-macOS-universal.dmg`: `Aurora.app` universal (Apple Silicon + Intel), com assinatura ad-hoc — abra e arraste para Aplicativos
-- `Aurora-Windows-x64.zip`: `Aurora.exe`
-- `Aurora-Linux-x64.tar.gz`: binário + `.desktop`
+Ele gera os instaladores descritos em [Instalação](#instalação): DMG universal do macOS, `Setup.exe` (Inno Setup)
+e zip portátil do Windows, `.deb`, `.rpm` e `.tar.gz` do Linux (x86_64 e aarch64). Numa tag, além de anexar tudo à
+Release, o job `update-tap` gera o cask e a fórmula a partir de [`packaging/homebrew/`](packaging/homebrew) e publica
+no [tap](https://github.com/campos2504/homebrew-tap) (precisa do secret `HOMEBREW_TAP_DEPLOY_KEY`). Para lançar uma
+versão: atualize `version` no `Cargo.toml`, faça o commit e `git tag vX.Y.Z && git push --tags`.
 
-> No macOS, como o app não é notarizado, abra-o pela primeira vez com *botão direito → Abrir*.
+O ícone vem de [`packaging/icon/aurora.svg`](packaging/icon/aurora.svg); depois de mudá-lo, rode
+`packaging/icon/build-icons.sh` para regenerar `.icns`, `.ico` e PNGs.
 
 ## Testes
 

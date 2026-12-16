@@ -1,7 +1,10 @@
 name: Executáveis
 
 # Não roda a cada commit: só manualmente (Actions → "Run workflow")
-# ou ao publicar uma tag de versão (ex.: git tag v0.1.0 && git push --tags).
+# ou ao publicar uma tag de versão (ex.: git tag v0.1.1 && git push --tags).
+# Na execução manual os instaladores ficam como artifacts e o tap do Homebrew
+# só é gerado e conferido (sem push). Na tag, tudo vai para a Release e o tap
+# campos2504/homebrew-tap é atualizado.
 # Para validar o Linux localmente, veja scripts/linux-docker-build.sh.
 on:
   workflow_dispatch:
@@ -10,6 +13,13 @@ on:
 
 permissions:
   contents: write
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+env:
+  CARGO_TERM_COLOR: always
 
 jobs:
   macos:
@@ -27,32 +37,17 @@ jobs:
         run: |
           cargo build --release --target aarch64-apple-darwin
           cargo build --release --target x86_64-apple-darwin
-      - name: Montar Aurora.app (binário universal) e o DMG
+      - name: Aurora.app (binário universal) e DMG
         run: |
-          APP=dist/Aurora.app
-          mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-          lipo -create \
+          packaging/macos/package.sh dist \
             target/aarch64-apple-darwin/release/aurora-player \
-            target/x86_64-apple-darwin/release/aurora-player \
-            -output "$APP/Contents/MacOS/aurora-player"
-          VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
-          sed "s/__VERSION__/$VERSION/g" packaging/macos/Info.plist > "$APP/Contents/Info.plist"
-          codesign --force --deep --sign - "$APP"
-          # DMG padrão do Mac: abre como um disco com o app e um atalho para Aplicativos.
-          mkdir -p dist/dmg
-          cp -R "$APP" dist/dmg/
-          ln -s /Applications dist/dmg/Applications
-          hdiutil create -volname "Aurora" -srcfolder dist/dmg -ov -format UDZO -fs HFS+ dist/Aurora-macOS-universal.dmg
-          hdiutil verify dist/Aurora-macOS-universal.dmg
+            target/x86_64-apple-darwin/release/aurora-player
+          lipo -archs dist/Aurora.app/Contents/MacOS/aurora-player
       - uses: actions/upload-artifact@v4
         with:
           name: Aurora-macOS
-          path: dist/Aurora-macOS-universal.dmg
-      - name: Anexar à release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/Aurora-macOS-universal.dmg
+          path: dist/*.dmg
+          if-no-files-found: error
 
   windows:
     name: Windows (x64)
@@ -63,25 +58,64 @@ jobs:
       - uses: Swatinem/rust-cache@v2
       - run: cargo test --lib
       - run: cargo build --release
-      - name: Empacotar
+      - name: Conferir ícone e versão embutidos no .exe
         shell: pwsh
         run: |
-          New-Item -ItemType Directory -Force dist | Out-Null
-          Copy-Item target/release/aurora-player.exe dist/Aurora.exe
-          Compress-Archive -Path dist/Aurora.exe -DestinationPath dist/Aurora-Windows-x64.zip
+          $exe = Get-Item target/release/aurora-player.exe
+          $info = $exe.VersionInfo
+          "FileDescription=$($info.FileDescription) ProductVersion=$($info.ProductVersion)"
+          if ($info.ProductName -ne 'Aurora') { throw "VERSIONINFO ausente" }
+          Add-Type -AssemblyName System.Drawing
+          $icon = [System.Drawing.Icon]::ExtractAssociatedIcon($exe.FullName)
+          if ($null -eq $icon) { throw "ícone ausente" }
+      - name: Instalador (Inno Setup) e zip portátil
+        shell: pwsh
+        run: |
+          $version = (Select-String -Path Cargo.toml -Pattern '^version = "(.+)"' | Select-Object -First 1).Matches.Groups[1].Value
+          $iscc = "${env:ProgramFiles(x86)}\Inno Setup 6\ISCC.exe"
+          if (-not (Test-Path $iscc)) {
+            choco install innosetup -y --no-progress
+          }
+          & $iscc /Qp "/DAppVersion=$version" packaging\windows\aurora.iss
+          if ($LASTEXITCODE -ne 0) { throw "iscc falhou ($LASTEXITCODE)" }
+          New-Item -ItemType Directory -Force dist\portable | Out-Null
+          Copy-Item target\release\aurora-player.exe dist\portable\Aurora.exe
+          Compress-Archive -Path dist\portable\Aurora.exe -DestinationPath "dist\Aurora-$version-Windows-x64-portable.zip"
+          Get-ChildItem dist -File | Format-Table Name, Length
+      - name: Testar o instalador (silencioso, por usuário)
+        shell: pwsh
+        run: |
+          $setup = Get-ChildItem dist\*-Setup.exe | Select-Object -First 1
+          $p = Start-Process $setup.FullName -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART', '/CURRENTUSER', '/TASKS=' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "instalação falhou ($($p.ExitCode))" }
+          $app = "$env:LOCALAPPDATA\Programs\Aurora"
+          if (-not (Test-Path "$app\Aurora.exe")) { throw "Aurora.exe não instalado" }
+          if (-not (Test-Path "$env:APPDATA\Microsoft\Windows\Start Menu\Programs\Aurora.lnk")) { throw "atalho do menu Iniciar ausente" }
+          $p = Start-Process "$app\unins000.exe" -ArgumentList '/VERYSILENT', '/SUPPRESSMSGBOXES', '/NORESTART' -Wait -PassThru
+          if ($p.ExitCode -ne 0) { throw "desinstalação falhou ($($p.ExitCode))" }
+          Start-Sleep -Seconds 3
+          if (Test-Path "$app\Aurora.exe") { throw "desinstalação não removeu o app" }
+          "instalação e desinstalação ok"
       - uses: actions/upload-artifact@v4
         with:
           name: Aurora-Windows
-          path: dist/Aurora-Windows-x64.zip
-      - name: Anexar à release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
-        with:
-          files: dist/Aurora-Windows-x64.zip
+          path: |
+            dist/*-Setup.exe
+            dist/*-portable.zip
+          if-no-files-found: error
 
   linux:
-    name: Linux (x64)
-    runs-on: ubuntu-latest
+    name: Linux (${{ matrix.arch }})
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # Ubuntu 22.04 (glibc 2.35): os pacotes também rodam em Debian 12, Fedora, etc.
+          - arch: x86_64
+            runner: ubuntu-22.04
+          - arch: aarch64
+            runner: ubuntu-22.04-arm
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
@@ -90,21 +124,148 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
-            libvulkan-dev libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev libdbus-1-dev pkg-config
+            libvulkan-dev libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev libdbus-1-dev pkg-config rpm
+      - uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-deb,cargo-generate-rpm
       - run: cargo test --lib
       - run: cargo build --release
-      - name: Empacotar
+      - name: Empacotar (.deb, .rpm, .tar.gz)
+        run: packaging/linux/package.sh dist
+      - name: Conferir pacotes
         run: |
-          mkdir -p dist/aurora
-          cp target/release/aurora-player dist/aurora/
-          cp packaging/linux/aurora-player.desktop dist/aurora/
-          tar -C dist -czf dist/Aurora-Linux-x64.tar.gz aurora
+          dpkg-deb -I dist/*.deb
+          dpkg-deb -c dist/*.deb
+          rpm -qlp dist/*.rpm
+          rpm -qp --requires dist/*.rpm
+          sudo apt-get install -y ./dist/*.deb
+          command -v aurora-player
+          test -f /usr/share/applications/aurora-player.desktop
+          test -f /usr/share/icons/hicolor/256x256/apps/aurora-player.png
+          desktop-file-validate /usr/share/applications/aurora-player.desktop || true
+          if ldd /usr/bin/aurora-player | grep 'not found'; then exit 1; fi
+          sudo apt-get remove -y aurora-player
       - uses: actions/upload-artifact@v4
         with:
-          name: Aurora-Linux
-          path: dist/Aurora-Linux-x64.tar.gz
-      - name: Anexar à release
-        if: startsWith(github.ref, 'refs/tags/')
-        uses: softprops/action-gh-release@v2
+          name: Aurora-Linux-${{ matrix.arch }}
+          path: |
+            dist/*.deb
+            dist/*.rpm
+            dist/*.tar.gz
+          if-no-files-found: error
+
+  release:
+    name: Publicar na Release
+    if: startsWith(github.ref, 'refs/tags/v')
+    needs: [macos, windows, linux]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: A tag confere com a versão do Cargo.toml
+        run: |
+          version=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::tag $GITHUB_REF_NAME, mas Cargo.toml tem $version"
+            exit 1
+          fi
+      - uses: actions/download-artifact@v4
         with:
-          files: dist/Aurora-Linux-x64.tar.gz
+          path: dist
+          merge-multiple: true
+      - run: ls -l dist
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: dist/*
+          fail_on_unmatched_files: true
+
+  update-tap:
+    name: Homebrew (campos2504/tap)
+    needs: [macos, linux, release]
+    # Na execução manual o job roda sem push (release é "skipped"): só gera e confere os arquivos.
+    if: >-
+      !cancelled() && needs.macos.result == 'success' && needs.linux.result == 'success' &&
+      (needs.release.result == 'success' || needs.release.result == 'skipped')
+    runs-on: ubuntu-latest
+    env:
+      IS_TAG: ${{ startsWith(github.ref, 'refs/tags/v') }}
+      HAS_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY != '' }}
+      TAP_DEPLOY_KEY: ${{ secrets.HOMEBREW_TAP_DEPLOY_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+      - name: Versão
+        run: echo "VERSION=$(grep -m1 '^version' Cargo.toml | cut -d'"' -f2)" >> "$GITHUB_ENV"
+      - name: Baixar os arquivos da Release (tag)
+        if: env.IS_TAG == 'true'
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          # Usa os arquivos publicados: o sha256 é exatamente o que o Homebrew vai baixar.
+          mkdir -p assets
+          gh release download "v$VERSION" --repo "$GITHUB_REPOSITORY" --dir assets \
+            --pattern "Aurora-$VERSION-macOS-universal.dmg" \
+            --pattern "Aurora-$VERSION-Linux-*.tar.gz"
+      - name: Usar os artifacts (execução manual)
+        if: env.IS_TAG != 'true'
+        uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Clonar o tap
+        run: |
+          if [ "$IS_TAG" = true ] && [ "$HAS_DEPLOY_KEY" = true ]; then
+            mkdir -p ~/.ssh
+            printf '%s\n' "$TAP_DEPLOY_KEY" > ~/.ssh/homebrew_tap
+            chmod 600 ~/.ssh/homebrew_tap
+            # Chave pública do github.com (https://api.github.com/meta).
+            echo "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl" > ~/.ssh/known_hosts
+            export GIT_SSH_COMMAND="ssh -i ~/.ssh/homebrew_tap -o IdentitiesOnly=yes"
+            git clone --depth 1 git@github.com:campos2504/homebrew-tap.git tap
+          else
+            git clone --depth 1 https://github.com/campos2504/homebrew-tap.git tap
+          fi
+      - name: Gerar cask e fórmula
+        run: |
+          packaging/homebrew/render.sh "$VERSION" \
+            "assets/Aurora-$VERSION-macOS-universal.dmg" \
+            "assets/Aurora-$VERSION-Linux-x86_64.tar.gz" \
+            "assets/Aurora-$VERSION-Linux-aarch64.tar.gz" \
+            tap
+          python3 packaging/homebrew/update-tap-readme.py tap/README.md
+          git -C tap add -A
+          git -C tap status --short
+          git -C tap diff --cached
+      - name: Conferir com brew style
+        run: |
+          eval "$(/home/linuxbrew/.linuxbrew/bin/brew shellenv)"
+          brew style tap/Casks/aurora-player.rb tap/Formula/aurora-player.rb
+      - uses: actions/upload-artifact@v4
+        with:
+          name: Homebrew-tap
+          path: |
+            tap/Casks/aurora-player.rb
+            tap/Formula/aurora-player.rb
+            tap/README.md
+      - name: Publicar no tap
+        if: env.IS_TAG == 'true'
+        run: |
+          if [ "$HAS_DEPLOY_KEY" != true ]; then
+            echo "::warning title=Homebrew::secret HOMEBREW_TAP_DEPLOY_KEY ausente; o tap não foi atualizado."
+            exit 0
+          fi
+          cd tap
+          if git diff --cached --quiet; then
+            echo "O tap já está na versão $VERSION."
+            exit 0
+          fi
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git commit -m "aurora-player $VERSION"
+          export GIT_SSH_COMMAND="ssh -i ~/.ssh/homebrew_tap -o IdentitiesOnly=yes"
+          branch=$(git rev-parse --abbrev-ref HEAD)
+          for attempt in 1 2 3; do
+            if git push origin "HEAD:$branch"; then exit 0; fi
+            echo "push recusado (tentativa $attempt); rebase sobre o tap atual"
+            git fetch --depth 50 origin "$branch"
+            git rebase FETCH_HEAD
+          done
+          exit 1
