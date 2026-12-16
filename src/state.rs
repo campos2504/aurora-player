@@ -7,8 +7,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 
 use crate::dsp::EQ_BANDS;
+use crate::fsutil;
 use crate::paths;
 use crate::queue::Repeat;
+use crate::smart::SmartPlaylist;
 
 /// Como igualar o volume entre faixas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -48,6 +50,12 @@ pub struct PersistedState {
     pub dynamic_accent: bool,
     /// Buscar letras e capas que faltam na internet (LRCLIB, iTunes, MusicBrainz).
     pub online_metadata: bool,
+    /// Dispositivo de saída escolhido, pelo nome (`None` = padrão do sistema).
+    pub output_device: Option<String>,
+    /// Sem EQ, normalização, crossfade, velocidade nem volume digital; stream na taxa da faixa.
+    pub bit_perfect: bool,
+    /// ListenBrainz/Last.fm (os tokens ficam no cofre do sistema, não aqui).
+    pub scrobble: crate::scrobble::ScrobbleSettings,
     pub playlists: Vec<Playlist>,
     pub favorites: HashSet<PathBuf>,
     pub play_counts: HashMap<PathBuf, u32>,
@@ -55,6 +63,12 @@ pub struct PersistedState {
     pub last_queue: Vec<PathBuf>,
     pub last_index: Option<usize>,
     pub last_position_ms: u64,
+    /// Playlists inteligentes (regras que se atualizam sozinhas).
+    pub smart_playlists: Vec<SmartPlaylist>,
+    /// Última vez que cada faixa contou como tocada (segundos Unix).
+    pub last_played: HashMap<PathBuf, u64>,
+    /// Avaliação em estrelas (1–5); sem entrada = sem avaliação.
+    pub ratings: HashMap<PathBuf, u8>,
 }
 
 impl Default for PersistedState {
@@ -75,6 +89,9 @@ impl Default for PersistedState {
             eq_preset: "Flat".into(),
             dynamic_accent: true,
             online_metadata: true,
+            output_device: None,
+            bit_perfect: false,
+            scrobble: Default::default(),
             playlists: Vec::new(),
             favorites: HashSet::new(),
             play_counts: HashMap::new(),
@@ -82,6 +99,9 @@ impl Default for PersistedState {
             last_queue: Vec::new(),
             last_index: None,
             last_position_ms: 0,
+            smart_playlists: SmartPlaylist::defaults(),
+            last_played: HashMap::new(),
+            ratings: HashMap::new(),
         }
     }
 }
@@ -89,20 +109,33 @@ impl Default for PersistedState {
 pub const RECENT_LIMIT: usize = 200;
 
 impl PersistedState {
-    pub fn load() -> Self {
-        fs::read(paths::state_file()).ok().and_then(|data| serde_json::from_slice(&data).ok()).unwrap_or_default()
+    /// Carrega o estado. Se o arquivo existir mas estiver ilegível, ele é movido para
+    /// `state.json.corrupt-<unix>` (nunca sobrescrito em silêncio) e um aviso é devolvido.
+    pub fn load() -> (Self, Option<String>) {
+        let path = paths::state_file();
+        let Ok(data) = fs::read(&path) else { return (Self::default(), None) };
+        match serde_json::from_slice(&data) {
+            Ok(state) => (state, None),
+            Err(err) => {
+                log::error!("estado ilegível ({err}); usando padrões");
+                let saved = fsutil::quarantine(&path);
+                let msg = match saved {
+                    Some(p) => format!(
+                        "Suas preferências não puderam ser lidas; uma cópia foi guardada em {}",
+                        p.display()
+                    ),
+                    None => "Suas preferências não puderam ser lidas e foram redefinidas".to_string(),
+                };
+                (Self::default(), Some(msg))
+            }
+        }
     }
 
+    /// Serializa agora (cópia consistente) e grava em segundo plano.
     pub fn save(&self) {
         match serde_json::to_vec_pretty(self) {
-            Ok(json) => {
-                let path = paths::state_file();
-                let tmp = path.with_extension("tmp");
-                if fs::write(&tmp, json).is_ok() {
-                    let _ = fs::rename(tmp, path);
-                }
-            }
-            Err(err) => log::error!("falha ao salvar estado: {err}"),
+            Ok(json) => fsutil::save_latest(paths::state_file(), move || Some(json)),
+            Err(err) => log::error!("falha ao serializar estado: {err}"),
         }
     }
 
@@ -157,5 +190,9 @@ mod tests {
         let s: PersistedState = serde_json::from_str(r#"{"volume": 0.5}"#).unwrap();
         assert_eq!(s.volume, 0.5);
         assert_eq!(s.speed, 1.0);
+        // Estados antigos ganham as playlists inteligentes padrão; uma lista vazia salva continua vazia.
+        assert_eq!(s.smart_playlists.len(), 4);
+        let s: PersistedState = serde_json::from_str(r#"{"smart_playlists": []}"#).unwrap();
+        assert!(s.smart_playlists.is_empty());
     }
 }

@@ -243,7 +243,13 @@ impl Processor {
         if x.abs() > 0.89 {
             x = x.signum() * (0.89 + (1.0 - 0.89) * ((x.abs() - 0.89) / (1.0 - 0.89)).tanh());
         }
+        self.observe(x, channel, channels, sample_rate);
+        x
+    }
 
+    /// Só alimenta o analisador, sem tocar na amostra (modo bit-perfect).
+    #[inline]
+    pub fn observe(&mut self, x: f32, channel: usize, channels: usize, sample_rate: u32) {
         self.mono_acc += x;
         if channel + 1 >= channels {
             self.scratch.push(self.mono_acc / channels.max(1) as f32);
@@ -253,7 +259,6 @@ impl Processor {
                 self.scratch.clear();
             }
         }
-        x
     }
 
     pub fn reset_filters(&mut self) {

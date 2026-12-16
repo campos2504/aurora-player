@@ -10,6 +10,7 @@ use std::time::UNIX_EPOCH;
 use lofty::prelude::*;
 use serde::{Deserialize, Serialize};
 
+use crate::fsutil;
 use crate::paths;
 
 /// Só formatos que o decodificador (symphonia) realmente toca. Opus, WavPack, APE e
@@ -57,8 +58,25 @@ pub struct Track {
     #[serde(default)]
     pub analyzed: bool,
     pub modified: u64,
+    /// Quando a faixa entrou na biblioteca (segundos Unix); preservado entre varreduras.
+    #[serde(default)]
+    pub added: u64,
+    /// Tag de coletânea (COMPILATION/TCMP/cpil).
+    #[serde(default)]
+    pub compilation: bool,
+    /// Coletânea detectada (tag ou muitos artistas no mesmo álbum), calculada nos índices.
+    #[serde(skip)]
+    pub various: bool,
     #[serde(skip)]
     pub search_key: String,
+    /// Chaves de ordenação já normalizadas (sem acento, minúsculas): ordenar 50 mil faixas
+    /// comparando `&str` prontos é ~50× mais rápido que normalizar a cada comparação.
+    #[serde(skip)]
+    pub sort_title: String,
+    #[serde(skip)]
+    pub sort_artist: String,
+    #[serde(skip)]
+    pub sort_album: String,
     /// Faixa de CUE: `path` é sintético ("<arquivo>#NN", veja `formats::cue`) e o áudio
     /// de verdade está aqui. Use `file_path()` para tudo que abre o arquivo.
     #[serde(default)]
@@ -70,6 +88,9 @@ pub struct Track {
     pub cue_end_ms: Option<u64>,
 }
 
+/// Artista do álbum usado para coletâneas sem "artista do álbum" definido.
+pub const VARIOUS_ARTISTS: &str = "Vários artistas";
+
 impl Track {
     pub fn display_artist(&self) -> &str {
         if self.artist.is_empty() { "Artista desconhecido" } else { &self.artist }
@@ -79,8 +100,20 @@ impl Track {
         if self.album.is_empty() { "Álbum desconhecido" } else { &self.album }
     }
 
+    /// Artista do álbum efetivo: a tag, "Vários artistas" em coletâneas ou o artista da faixa.
+    pub fn album_artist_name(&self) -> &str {
+        if !self.album_artist.is_empty() {
+            &self.album_artist
+        } else if self.various {
+            VARIOUS_ARTISTS
+        } else {
+            self.display_artist()
+        }
+    }
+
     pub fn album_key(&self) -> String {
-        let artist = if self.album_artist.is_empty() { &self.artist } else { &self.album_artist };
+        let artist =
+            if self.album_artist.is_empty() && !self.various { &self.artist } else { self.album_artist_name() };
         format!("{}\u{1f}{}", self.album.to_lowercase(), artist.to_lowercase())
     }
 
@@ -122,6 +155,9 @@ impl Track {
     fn build_search_key(&mut self) {
         self.search_key =
             fold(&format!("{} {} {} {} {}", self.title, self.artist, self.album, self.album_artist, self.genre));
+        self.sort_title = fold(&self.title);
+        self.sort_artist = fold(self.display_artist());
+        self.sort_album = fold(&self.album);
     }
 }
 
@@ -151,6 +187,8 @@ pub struct Library {
     pub artists: Vec<Group>,
     pub genres: Vec<Group>,
     pub by_path: HashMap<PathBuf, usize>,
+    /// Árvore de pastas; o primeiro nó é a raiz.
+    pub folders: Vec<crate::folders::FolderNode>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -163,23 +201,28 @@ const CACHE_VERSION: u32 = 2;
 
 impl Library {
     pub fn from_tracks(mut tracks: Vec<Track>) -> Self {
-        tracks.sort_by(|a, b| {
-            fold(a.display_artist())
-                .cmp(&fold(b.display_artist()))
-                .then_with(|| a.album.to_lowercase().cmp(&b.album.to_lowercase()))
-                .then_with(|| a.disc_no.unwrap_or(1).cmp(&b.disc_no.unwrap_or(1)))
-                .then_with(|| a.track_no.unwrap_or(0).cmp(&b.track_no.unwrap_or(0)))
-                .then_with(|| a.title.to_lowercase().cmp(&b.title.to_lowercase()))
-        });
         for t in &mut tracks {
             t.build_search_key();
+            // Caches antigos não tinham a data de entrada: usa a modificação do arquivo.
+            if t.added == 0 {
+                t.added = t.modified;
+            }
         }
+        tracks.sort_by(|a, b| {
+            a.sort_artist
+                .cmp(&b.sort_artist)
+                .then_with(|| a.sort_album.cmp(&b.sort_album))
+                .then_with(|| a.disc_no.unwrap_or(1).cmp(&b.disc_no.unwrap_or(1)))
+                .then_with(|| a.track_no.unwrap_or(0).cmp(&b.track_no.unwrap_or(0)))
+                .then_with(|| a.sort_title.cmp(&b.sort_title))
+        });
         let mut lib = Library { tracks, ..Default::default() };
         lib.rebuild_indexes();
         lib
     }
 
     fn rebuild_indexes(&mut self) {
+        detect_compilations(&mut self.tracks);
         self.by_path = self.tracks.iter().enumerate().map(|(i, t)| (t.path.clone(), i)).collect();
 
         let mut albums: BTreeMap<String, Album> = BTreeMap::new();
@@ -192,7 +235,7 @@ impl Library {
             let key = t.album_key();
             let album = albums.entry(key.clone()).or_insert_with(|| Album {
                 title: t.display_album().to_string(),
-                artist: if t.album_artist.is_empty() { t.display_artist().to_string() } else { t.album_artist.clone() },
+                artist: t.album_artist_name().to_string(),
                 year: t.year,
                 cover: None,
                 accent: None,
@@ -209,7 +252,7 @@ impl Library {
                 album.year = t.year;
             }
 
-            let artist_name = if t.album_artist.is_empty() { t.display_artist() } else { &t.album_artist };
+            let artist_name = t.album_artist_name();
             let a = artists
                 .entry(fold(artist_name))
                 .or_insert_with(|| (artist_name.to_string(), Vec::new(), Default::default(), None));
@@ -230,7 +273,33 @@ impl Library {
             }
         }
 
+        // Faixas de coletâneas também aparecem na página do artista, se ele já tiver álbuns próprios.
+        for (i, t) in self.tracks.iter().enumerate() {
+            if t.various
+                && t.album_artist.is_empty()
+                && let Some(a) = artists.get_mut(&fold(t.display_artist()))
+            {
+                a.1.push(i);
+            }
+        }
+        for a in artists.values_mut() {
+            a.1.sort_unstable();
+            a.1.dedup();
+        }
+
         let mut albums: Vec<Album> = albums.into_values().collect();
+        // Coletâneas e álbuns com vários discos: ordem por disco e faixa, não pela da biblioteca.
+        for a in &mut albums {
+            let tracks = &self.tracks;
+            a.tracks.sort_by(|&x, &y| {
+                let (tx, ty) = (&tracks[x], &tracks[y]);
+                tx.disc_no
+                    .unwrap_or(1)
+                    .cmp(&ty.disc_no.unwrap_or(1))
+                    .then(tx.track_no.unwrap_or(0).cmp(&ty.track_no.unwrap_or(0)))
+                    .then(x.cmp(&y))
+            });
+        }
         albums.sort_by(|a, b| {
             fold(&a.artist).cmp(&fold(&b.artist)).then(a.year.cmp(&b.year)).then(a.title.cmp(&b.title))
         });
@@ -243,6 +312,7 @@ impl Library {
             .into_values()
             .map(|(name, tracks, albums, cover)| Group { name, tracks, albums: albums.len(), cover })
             .collect();
+        self.folders = crate::folders::build(&self.tracks);
     }
 
     /// Recalcula álbuns/artistas/gêneros depois de mudar capas, sem reordenar as faixas
@@ -268,14 +338,38 @@ impl Library {
         Self::save_tracks_cache(self.tracks.clone());
     }
 
-    /// Grava o cache a partir de uma cópia das faixas (para rodar em segundo plano).
+    /// Agenda a gravação do cache a partir de uma cópia das faixas. A serialização e a
+    /// escrita acontecem na thread de gravação; chame da thread da interface, na ordem
+    /// das mudanças, para que a versão mais nova sempre vença.
     pub fn save_tracks_cache(tracks: Vec<Track>) {
-        let cache = Cache { version: CACHE_VERSION, tracks };
-        if let Ok(json) = serde_json::to_vec(&cache) {
-            let path = paths::library_cache();
-            let tmp = path.with_extension("tmp");
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(tmp, path);
+        fsutil::save_latest(paths::library_cache(), move || {
+            serde_json::to_vec(&Cache { version: CACHE_VERSION, tracks }).ok()
+        });
+    }
+}
+
+/// Marca como coletânea as faixas sem "artista do álbum" que têm a tag de coletânea
+/// ou que estão num álbum (mesmo título, mesma pasta) com muitos artistas diferentes.
+fn detect_compilations(tracks: &mut [Track]) {
+    let mut groups: HashMap<(String, PathBuf), Vec<usize>> = HashMap::new();
+    for (i, t) in tracks.iter_mut().enumerate() {
+        t.various = t.album_artist.is_empty() && t.compilation;
+        if t.album_artist.is_empty() && !t.album.is_empty() {
+            let dir = t.path.parent().map(Path::to_path_buf).unwrap_or_default();
+            groups.entry((fold(&t.album), dir)).or_default().push(i);
+        }
+    }
+    for members in groups.values() {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for &i in members {
+            *counts.entry(fold(tracks[i].display_artist())).or_default() += 1;
+        }
+        let top = counts.values().copied().max().unwrap_or(0);
+        // Três ou mais artistas e nenhum com metade das faixas: é coletânea.
+        let flagged = members.iter().any(|&i| tracks[i].compilation);
+        if flagged || (counts.len() >= 3 && top * 2 < members.len()) {
+            for &i in members {
+                tracks[i].various = true;
             }
         }
     }
@@ -341,6 +435,9 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
     let cues = crate::formats::cue::CueIndex::new(&cue_files, &files, previous);
 
     let covers_dir = paths::covers_dir();
+    // Na primeira importação a data de entrada vem do arquivo; depois, é o momento em que apareceu.
+    let initial = previous.is_empty();
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut cover_cache: HashMap<PathBuf, Option<(PathBuf, Option<u32>)>> = HashMap::new();
     let mut out = Vec::with_capacity(files.len());
     for path in files {
@@ -356,7 +453,16 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
         if let Some(tracks) = cues.expand(&path, modified, previous.get(&path), || {
             read_track(&path, modified, &covers_dir, &mut cover_cache)
         }) {
-            out.extend(tracks);
+            out.extend(tracks.into_iter().map(|mut t| {
+                if t.added == 0 {
+                    t.added = previous.get(&t.path).map(|p| p.added).filter(|&a| a > 0).unwrap_or(if initial {
+                        modified.min(now)
+                    } else {
+                        now
+                    });
+                }
+                t
+            }));
             progress.done.fetch_add(1, Ordering::Relaxed);
             continue;
         }
@@ -364,7 +470,14 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
             .get(&path)
             .filter(|t| t.modified == modified && t.cover.as_ref().is_none_or(|c| c.exists()))
             .cloned();
-        let track = reused.unwrap_or_else(|| read_track(&path, modified, &covers_dir, &mut cover_cache));
+        let mut track = reused.unwrap_or_else(|| read_track(&path, modified, &covers_dir, &mut cover_cache));
+        if track.added == 0 {
+            track.added = match previous.get(&path).map(|t| t.added).filter(|&a| a > 0) {
+                Some(a) => a,
+                None if initial => modified.min(now),
+                None => now,
+            };
+        }
         out.push(track);
         progress.done.fetch_add(1, Ordering::Relaxed);
     }
@@ -402,6 +515,9 @@ pub fn read_track(
                 track.year = tag.date().map(|d| d.year);
                 track.track_no = tag.track();
                 track.disc_no = tag.disk();
+                track.compilation = tag
+                    .get_string(ItemKey::FlagCompilation)
+                    .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
                 track.replay_gain_db = tag.get_string(ItemKey::ReplayGainTrackGain).and_then(parse_gain);
                 track.replay_gain_album_db = tag.get_string(ItemKey::ReplayGainAlbumGain).and_then(parse_gain);
                 track.peak = tag.get_string(ItemKey::ReplayGainTrackPeak).and_then(|p| p.trim().parse().ok());
@@ -431,7 +547,7 @@ pub fn read_track(
         if !target.exists() {
             let _ = fs::write(&target, &bytes);
         }
-        track.accent = dominant_color(&bytes);
+        track.accent = cover_accent(&target, &bytes);
         track.cover = Some(target);
     } else if let Some(dir) = path.parent() {
         let entry = folder_covers.entry(dir.to_path_buf()).or_insert_with(|| find_folder_cover(dir));
@@ -459,7 +575,7 @@ fn find_folder_cover(dir: &Path) -> Option<(PathBuf, Option<u32>)> {
         NAMES.iter().position(|n| stem == *n).unwrap_or(NAMES.len())
     });
     let best = candidates.into_iter().next()?;
-    let accent = fs::read(&best).ok().and_then(|b| dominant_color(&b));
+    let accent = fs::read(&best).ok().and_then(|b| cover_accent(&best, &b));
     Some((best, accent))
 }
 
@@ -476,9 +592,30 @@ pub fn fnv1a(bytes: &[u8]) -> u64 {
     hash
 }
 
+/// Cor e miniaturas de uma capa salva em `target`, calculadas uma única vez por capa:
+/// um álbum de 12 faixas com a mesma arte embutida decodifica a imagem uma vez só.
+fn cover_accent(target: &Path, bytes: &[u8]) -> Option<u32> {
+    static MEMO: std::sync::OnceLock<std::sync::Mutex<HashMap<PathBuf, Option<u32>>>> = std::sync::OnceLock::new();
+    let memo = MEMO.get_or_init(Default::default);
+    if let Some(found) = memo.lock().ok().and_then(|m| m.get(target).copied()) {
+        return found;
+    }
+    let accent = image::load_from_memory(bytes).ok().and_then(|img| {
+        crate::thumbs::generate_from(&img, target);
+        dominant_color_of(&img)
+    });
+    if let Ok(mut m) = memo.lock() {
+        m.insert(target.to_path_buf(), accent);
+    }
+    accent
+}
+
 /// Cor "de destaque" da capa: média ponderada por saturação, para fugir de tons acinzentados.
 pub fn dominant_color(bytes: &[u8]) -> Option<u32> {
-    let img = image::load_from_memory(bytes).ok()?;
+    dominant_color_of(&image::load_from_memory(bytes).ok()?)
+}
+
+pub fn dominant_color_of(img: &image::DynamicImage) -> Option<u32> {
     let small = img.thumbnail(24, 24).to_rgb8();
     let (mut r, mut g, mut b, mut w) = (0f32, 0f32, 0f32, 0f32);
     for p in small.pixels() {
@@ -530,5 +667,90 @@ mod tests {
         assert_eq!(lib.artists.len(), 2);
         assert_eq!(lib.tracks[0].title, "a");
         assert_eq!(lib.by_path[&PathBuf::from("/c.mp3")], 2);
+    }
+
+    fn comp_track(dir: &str, title: &str, artist: &str, album: &str, n: u32) -> Track {
+        Track {
+            path: PathBuf::from(format!("{dir}/{title}.mp3")),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            track_no: Some(n),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn detects_compilations() {
+        let lib = Library::from_tracks(vec![
+            // Muitos artistas no mesmo álbum e pasta: coletânea.
+            comp_track("/c/hits", "h1", "Zeca", "Hits 2000", 1),
+            comp_track("/c/hits", "h2", "Ana", "Hits 2000", 2),
+            comp_track("/c/hits", "h3", "Bia", "Hits 2000", 3),
+            comp_track("/c/hits", "h4", "Caio", "Hits 2000", 4),
+            // Álbum normal com participações: não é coletânea.
+            comp_track("/c/solo", "s1", "Ana", "Solo", 1),
+            comp_track("/c/solo", "s2", "Ana", "Solo", 2),
+            comp_track("/c/solo", "s3", "Ana feat. Bia", "Solo", 3),
+            comp_track("/c/solo", "s4", "Ana feat. Caio", "Solo", 4),
+            // Tag de coletânea com um artista só.
+            Track { compilation: true, ..comp_track("/c/tag", "t1", "Duda", "Tributo", 1) },
+        ]);
+        let hits = lib.albums.iter().find(|a| a.title == "Hits 2000").unwrap();
+        assert_eq!(hits.artist, VARIOUS_ARTISTS);
+        assert_eq!(hits.tracks.len(), 4);
+        // Ordem pelo número da faixa, não pelo artista.
+        let titles: Vec<&str> = hits.tracks.iter().map(|&i| lib.tracks[i].title.as_str()).collect();
+        assert_eq!(titles, vec!["h1", "h2", "h3", "h4"]);
+        assert_eq!(lib.albums.iter().find(|a| a.title == "Solo").unwrap().artist, "Ana");
+        assert_eq!(lib.albums.iter().find(|a| a.title == "Tributo").unwrap().artist, VARIOUS_ARTISTS);
+        // Artistas de uma faixa só em coletâneas não poluem a lista de artistas…
+        let names: Vec<&str> = lib.artists.iter().map(|a| a.name.as_str()).collect();
+        assert!(!names.contains(&"Zeca") && !names.contains(&"Caio"));
+        assert!(names.contains(&VARIOUS_ARTISTS));
+        // …mas a faixa da Ana na coletânea aparece na página dela.
+        let ana = lib.artists.iter().find(|a| a.name == "Ana").unwrap();
+        assert!(ana.tracks.iter().any(|&i| lib.tracks[i].title == "h2"));
+    }
+
+    #[test]
+    fn multi_disc_albums_order_by_disc() {
+        let mk = |title: &str, disc, n| Track { disc_no: Some(disc), ..comp_track("/d", title, "A", "Duplo", n) };
+        let lib = Library::from_tracks(vec![mk("b1", 2, 1), mk("a2", 1, 2), mk("a1", 1, 1), mk("b2", 2, 2)]);
+        let titles: Vec<&str> = lib.albums[0].tracks.iter().map(|&i| lib.tracks[i].title.as_str()).collect();
+        assert_eq!(titles, vec!["a1", "a2", "b1", "b2"]);
+    }
+
+    #[test]
+    fn scan_preserves_date_added() {
+        let dir = std::env::temp_dir().join(format!("aurora-added-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.mp3"), b"not really audio").unwrap();
+        let folders = vec![dir.clone()];
+
+        // Primeira importação: data de entrada = modificação do arquivo.
+        let first = scan(&folders, &HashMap::new(), Arc::new(ScanProgress::default()));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].added, first[0].modified);
+
+        // Uma faixa conhecida mantém a data, mesmo se o arquivo mudar e for relido.
+        let mut known = first[0].clone();
+        known.added = 1_000;
+        known.modified = 1;
+        let previous: HashMap<PathBuf, Track> = [(known.path.clone(), known)].into_iter().collect();
+        fs::write(dir.join("b.mp3"), b"new file").unwrap();
+        let second = scan(&folders, &previous, Arc::new(ScanProgress::default()));
+        let a = second.iter().find(|t| t.path.ends_with("a.mp3")).unwrap();
+        let b = second.iter().find(|t| t.path.ends_with("b.mp3")).unwrap();
+        assert_eq!(a.added, 1_000);
+        // Faixa nova numa biblioteca existente: entra com a hora atual.
+        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert!(b.added + 60 >= now);
+
+        // Caches antigos (sem `added`) ganham a data de modificação.
+        let old = Library::from_tracks(vec![Track { modified: 42, ..comp_track("/o", "x", "A", "B", 1) }]);
+        assert_eq!(old.tracks[0].added, 42);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

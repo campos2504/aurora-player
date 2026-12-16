@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, Page, Popover, bind_keys};
+use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, Page, Popover, SortKey, bind_keys};
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 
 fn composite(image: &image::RgbaImage) -> image::RgbaImage {
@@ -49,6 +49,17 @@ fn main() {
         ("08-menu", Page::Album(1)),
         ("09-multi-select", Page::Songs),
         ("10-multi-menu", Page::Songs),
+        ("14-smart", Page::Smart(0)),
+        ("15-smart-top", Page::Smart(3)),
+        ("16-smart-editor", Page::Smart(3)),
+        ("17-folders", Page::Folders),
+        ("18-folder", Page::Folders),
+        ("19-ratings", Page::Songs),
+        ("20-recently-added", Page::RecentlyAdded),
+        ("21-album-discs", Page::Albums),
+        ("22-compilation", Page::Albums),
+        ("23-new-smart", Page::Songs),
+        // Por último: o arraste abaixo parte da fila com a seleção desta captura.
         ("11-queue-select", Page::Queue),
     ];
     for (name, page) in shots {
@@ -65,7 +76,30 @@ fn main() {
                 app.popover = None;
                 app.menu = None;
                 app.selection.clear();
+                app.close_smart_editor(window, cx);
+                app.sort = (SortKey::Natural, true);
                 app.page = *page;
+                // Páginas que dependem de índices da biblioteca de demonstração.
+                let album = |title: &str| app.library.albums.iter().position(|a| a.title == title);
+                match *name {
+                    "18-folder" => {
+                        if let Some(i) = app.library.folders.iter().position(|f| f.name == "Aurora Boreal") {
+                            app.page = Page::Folder(i);
+                        }
+                    }
+                    "19-ratings" => app.sort = (SortKey::Rating, false),
+                    "21-album-discs" => {
+                        if let Some(i) = album("Ao Vivo") {
+                            app.page = Page::Album(i);
+                        }
+                    }
+                    "22-compilation" => {
+                        if let Some(i) = album("Verão 2000") {
+                            app.page = Page::Album(i);
+                        }
+                    }
+                    _ => {}
+                }
                 app.invalidate_rows();
                 // Espectro e cores fictícios para a foto.
                 for (i, b) in app.spectrum.bars.iter_mut().enumerate() {
@@ -97,9 +131,14 @@ fn main() {
                 if *name == "10-multi-menu" {
                     app.open_row_menu(2, gpui::point(px(620.0), px(330.0)), cx);
                 }
+                if *name == "16-smart-editor" {
+                    app.open_smart_editor(Some(3), window, cx);
+                }
+                if *name == "23-new-smart" {
+                    app.open_smart_editor(None, window, cx);
+                }
                 cx.notify();
             });
-            let _ = window;
         })
         .unwrap();
         cx.run_until_parked();
@@ -156,4 +195,40 @@ fn main() {
     cx.run_until_parked();
     let image = cx.capture_screenshot(window.into()).unwrap();
     composite(&image).save(dir.join("13-queue-dropped.png")).unwrap();
+
+    // Editor de regras com o menu de campo aberto (clique real no botão "Gênero").
+    cx.update_window(window.into(), |view, window, cx| {
+        let entity = view.downcast::<Aurora>().unwrap();
+        entity.update(cx, |app, cx| {
+            app.page = Page::Songs;
+            app.selection.clear();
+            app.open_smart_editor(None, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let at = point(px(420.0), px(412.0));
+    for event in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    ] {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    let image = cx.capture_screenshot(window.into()).unwrap();
+    composite(&image).save(dir.join("24-smart-dropdown.png")).unwrap();
 }

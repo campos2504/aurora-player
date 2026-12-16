@@ -1,0 +1,138 @@
+//! Escrita segura de arquivos do app (estado, cache da biblioteca, caches online).
+//!
+//! - `write_atomic`: grava num temporário com nome único, faz `sync` e renomeia por cima,
+//!   então um arquivo nunca fica pela metade, nem quando duas escritas correm juntas.
+//! - `save_latest`: entrega a gravação a uma única thread escritora. Se chegarem várias
+//!   versões do mesmo arquivo antes de ela gravar, só a mais recente vai para o disco,
+//!   e uma versão antiga nunca sobrescreve uma nova.
+
+use std::collections::HashMap;
+use std::fs::{self, File};
+use std::io::{self, Write};
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::mpsc::{Receiver, Sender, channel};
+use std::sync::{Mutex, OnceLock};
+
+static TMP_COUNTER: AtomicU64 = AtomicU64::new(0);
+
+pub fn write_atomic(path: &Path, bytes: &[u8]) -> io::Result<()> {
+    let n = TMP_COUNTER.fetch_add(1, Ordering::Relaxed);
+    let tmp = path.with_extension(format!("tmp-{}-{n}", std::process::id()));
+    let result = (|| {
+        let mut file = File::create(&tmp)?;
+        file.write_all(bytes)?;
+        file.sync_all()?;
+        drop(file);
+        fs::rename(&tmp, path)
+    })();
+    if result.is_err() {
+        let _ = fs::remove_file(&tmp);
+    }
+    result
+}
+
+type Job = (PathBuf, Box<dyn FnOnce() -> Option<Vec<u8>> + Send>);
+
+fn writer() -> &'static Mutex<Sender<Job>> {
+    static WRITER: OnceLock<Mutex<Sender<Job>>> = OnceLock::new();
+    WRITER.get_or_init(|| {
+        let (tx, rx) = channel::<Job>();
+        std::thread::Builder::new()
+            .name("aurora-writer".into())
+            .spawn(move || writer_loop(rx))
+            .expect("não foi possível criar a thread de gravação");
+        Mutex::new(tx)
+    })
+}
+
+fn writer_loop(rx: Receiver<Job>) {
+    while let Ok(first) = rx.recv() {
+        // Junta o que já estiver na fila e fica só com a última versão de cada arquivo.
+        let mut order: Vec<PathBuf> = Vec::new();
+        let mut latest: HashMap<PathBuf, Box<dyn FnOnce() -> Option<Vec<u8>> + Send>> = HashMap::new();
+        for (path, job) in std::iter::once(first).chain(rx.try_iter()) {
+            if !latest.contains_key(&path) {
+                order.push(path.clone());
+            }
+            latest.insert(path, job);
+        }
+        for path in order {
+            if let Some(job) = latest.remove(&path)
+                && let Some(bytes) = job()
+                && let Err(err) = write_atomic(&path, &bytes)
+            {
+                log::error!("falha ao gravar {}: {err}", path.display());
+            }
+        }
+    }
+}
+
+/// Agenda a gravação de `path`; `make` produz os bytes na thread escritora
+/// (serialização pesada fica fora da thread da interface).
+pub fn save_latest(path: PathBuf, make: impl FnOnce() -> Option<Vec<u8>> + Send + 'static) {
+    let sent = writer().lock().map(|tx| tx.send((path.clone(), Box::new(make))).is_ok()).unwrap_or(false);
+    if !sent {
+        log::error!("thread de gravação indisponível; {} não foi salvo", path.display());
+    }
+}
+
+/// Espera a fila de gravação esvaziar (usado ao fechar o app).
+pub fn flush() {
+    let (done_tx, done_rx) = channel::<()>();
+    let marker = std::env::temp_dir().join(".aurora-flush-marker");
+    save_latest(marker, move || {
+        let _ = done_tx.send(());
+        None
+    });
+    let _ = done_rx.recv_timeout(std::time::Duration::from_secs(5));
+}
+
+/// Move um arquivo ilegível para o lado (`nome.corrupt-<unix>`) para não perdê-lo.
+pub fn quarantine(path: &Path) -> Option<PathBuf> {
+    let secs = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).map(|d| d.as_secs()).unwrap_or(0);
+    let name = format!("{}.corrupt-{secs}", path.file_name()?.to_string_lossy());
+    let target = path.with_file_name(name);
+    fs::rename(path, &target).ok()?;
+    Some(target)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn temp(name: &str) -> PathBuf {
+        let dir = std::env::temp_dir().join(format!("aurora-fsutil-{}-{name}", std::process::id()));
+        fs::create_dir_all(&dir).unwrap();
+        dir.join("file.json")
+    }
+
+    #[test]
+    fn atomic_write_replaces_content() {
+        let path = temp("atomic");
+        write_atomic(&path, b"one").unwrap();
+        write_atomic(&path, b"two").unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"two");
+        let leftovers = fs::read_dir(path.parent().unwrap()).unwrap().count();
+        assert_eq!(leftovers, 1, "temporários não podem sobrar");
+    }
+
+    #[test]
+    fn latest_version_wins() {
+        let path = temp("latest");
+        for i in 0..50 {
+            save_latest(path.clone(), move || Some(format!("{i}").into_bytes()));
+        }
+        flush();
+        assert_eq!(fs::read_to_string(&path).unwrap(), "49");
+    }
+
+    #[test]
+    fn quarantine_keeps_file() {
+        let path = temp("quarantine");
+        fs::write(&path, "{broken").unwrap();
+        let moved = quarantine(&path).unwrap();
+        assert!(!path.exists());
+        assert_eq!(fs::read_to_string(moved).unwrap(), "{broken");
+    }
+}

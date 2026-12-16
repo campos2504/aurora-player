@@ -25,7 +25,7 @@ pub fn user_agent() -> String {
     format!("Aurora/{} (https://github.com/pcmiranda/aurora-player)", env!("CARGO_PKG_VERSION"))
 }
 
-fn agent() -> &'static ureq::Agent {
+pub(crate) fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         // ring compila sem CMake/NASM em todos os sistemas; a falta de troca de chaves pós-quântica
@@ -490,11 +490,7 @@ impl CoverDb {
 
     pub fn save(&self) {
         if let Ok(json) = serde_json::to_vec(self) {
-            let path = Self::file();
-            let tmp = path.with_extension("tmp");
-            if fs::write(&tmp, json).is_ok() {
-                let _ = fs::rename(tmp, path);
-            }
+            crate::fsutil::save_latest(Self::file(), move || Some(json));
         }
     }
 
