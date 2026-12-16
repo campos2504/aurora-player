@@ -153,7 +153,7 @@ impl Aurora {
         match origin {
             _ if tracks.len() > 1 => self.play_list(tracks.to_vec(), 0, cx),
             MenuOrigin::Queue => {
-                if let Some(i) = rows.first().and_then(|row| self.queue.jump(row.0)) {
+                if let Some(i) = rows.first().and_then(|row| self.playback.queue.jump(row.0)) {
                     self.start_track(i, Duration::ZERO, false, cx);
                 }
             }

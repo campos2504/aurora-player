@@ -342,17 +342,17 @@ impl Aurora {
         let mut list = popover_list("sleep-panel", 110.0, 200.0, "Timer de sono", theme);
         for (i, (label, special, mins)) in options.into_iter().enumerate() {
             let active = matches!(
-                (self.sleep, special, mins),
+                (self.playback.sleep, special, mins),
                 (None, None, 0) | (Some(SleepTimer::EndOfTrack), Some(SleepTimer::EndOfTrack), _)
             );
             list = list.child(menu_item(("sleep", i), Some(Icon::Moon), label.to_string(), active, theme).on_click(
                 cx.listener(move |this, _, _, cx| {
-                    this.sleep = match (special, mins) {
+                    this.playback.sleep = match (special, mins) {
                         (Some(s), _) => Some(s),
                         (None, 0) => None,
                         (None, m) => Some(SleepTimer::At(Instant::now() + Duration::from_secs(m * 60))),
                     };
-                    if let Some(s) = this.sleep {
+                    if let Some(s) = this.playback.sleep {
                         this.notify_toast(match s {
                             SleepTimer::EndOfTrack => "A reprodução para ao fim desta faixa".to_string(),
                             SleepTimer::At(_) => format!("A reprodução pausa em {mins} minutos"),

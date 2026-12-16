@@ -262,7 +262,7 @@ impl Aurora {
             Page::Albums => Some(lib.albums.len()),
             Page::Artists => Some(lib.artists.len()),
             Page::Genres => Some(lib.genres.len()),
-            Page::Queue => Some(self.queue.items.len()),
+            Page::Queue => Some(self.playback.queue.items.len()),
             Page::Favorites => Some(self.st.favorites.len()),
             _ => None,
         }

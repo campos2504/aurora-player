@@ -16,6 +16,7 @@ pub mod media;
 pub mod online;
 pub mod output;
 pub mod paths;
+pub mod playback;
 pub mod queue;
 pub mod scrobble;
 pub mod smart;

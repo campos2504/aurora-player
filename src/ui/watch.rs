@@ -123,9 +123,9 @@ impl Aurora {
         let tracks = watch::merge_update(std::mem::take(&mut self.library.tracks), &update);
         let lib = Library::from_tracks(tracks);
         let follow = |p: &PathBuf| renames.get(p).unwrap_or(p).clone();
-        let queue_len = self.queue.items.len();
+        let queue_len = self.playback.queue.items.len();
         self.remap_tracks(&TrackRemap::from_paths(&old_paths, &lib, follow));
-        if self.page == Page::Queue && self.queue.items.len() != queue_len {
+        if self.page == Page::Queue && self.playback.queue.items.len() != queue_len {
             self.selection.clear();
         }
         let relocate = |p: Page, anchor: Option<&PathBuf>, folder: Option<&PathBuf>| -> Page {

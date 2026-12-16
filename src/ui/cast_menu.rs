@@ -61,12 +61,12 @@ impl Aurora {
         if let Some(mut old) = self.cast.session.take() {
             old.send(Command::Stop);
         }
-        self.engine.pause();
+        self.playback.output.pause();
         self.cast.session = Some(CastSession::connect(device, local_ip));
-        if let Some(idx) = self.now.as_ref().map(|n| n.track) {
-            let counted = self.now.as_ref().is_some_and(|n| n.counted);
+        if let Some(idx) = self.playback.now.as_ref().map(|n| n.track) {
+            let counted = self.playback.now.as_ref().is_some_and(|n| n.counted);
             self.start_track(idx, pos, !was_playing, cx);
-            if let Some(n) = &mut self.now
+            if let Some(n) = &mut self.playback.now
                 && n.track == idx
             {
                 n.counted = counted;
@@ -86,9 +86,9 @@ impl Aurora {
         if let Some(server) = self.cast.server.take() {
             server.clear();
         }
-        if resume && let Some((idx, counted)) = self.now.as_ref().map(|n| (n.track, n.counted)) {
+        if resume && let Some((idx, counted)) = self.playback.now.as_ref().map(|n| (n.track, n.counted)) {
             self.start_track(idx, pos, true, cx);
-            if let Some(n) = &mut self.now
+            if let Some(n) = &mut self.playback.now
                 && n.track == idx
             {
                 n.counted = counted;
@@ -115,9 +115,8 @@ impl Aurora {
         let (Some(mime), Some(server)) = (mime, self.cast.server.clone()) else {
             // Sem transcodificação: formatos que o receptor não lê são pulados.
             self.notify_toast("Formato não suportado no Chromecast");
-            self.failures += 1;
-            if self.failures < 5
-                && let Some(next) = self.queue.next(true)
+            if self.playback.note_failure()
+                && let Some(next) = self.playback.queue.next(true)
             {
                 self.start_track(next, Duration::ZERO, paused, cx);
             }
@@ -127,8 +126,8 @@ impl Aurora {
 
         // A faixa também fica carregada (pausada) no motor local: os controles seguem coerentes
         // e, ao parar a transmissão, a reprodução retoma daqui. Sem gapless/crossfade locais.
-        self.transition = None;
-        if let Err(err) = self.engine.load(&track, start, true, self.gain_for(idx)) {
+        self.playback.transition = None;
+        if let Err(err) = self.playback.output.load(&track, start, true, self.gain_for(idx)) {
             log::warn!("cast: motor local não carregou {}: {err:#}", track.path.display());
         }
 
@@ -154,7 +153,7 @@ impl Aurora {
     }
 
     pub(super) fn cast_toggle_play(&mut self, cx: &mut Context<Self>) -> bool {
-        let Some(idx) = self.now.as_ref().map(|n| n.track) else { return false };
+        let Some(idx) = self.playback.now.as_ref().map(|n| n.track) else { return false };
         let Some(session) = &mut self.cast.session else { return false };
         if session.is_playing() {
             session.send(Command::Pause);
@@ -271,10 +270,10 @@ impl Aurora {
 
         let events = session.poll();
         if session.state == PlayerState::Playing {
-            self.failures = 0;
+            self.playback.reset_failures();
         }
         // O timer de sono pausa o motor local no `tick`; aqui pausa também o aparelho.
-        if let Some(SleepTimer::At(at)) = self.sleep
+        if let Some(SleepTimer::At(at)) = self.playback.sleep
             && Instant::now() >= at
             && session.is_playing()
         {
@@ -289,9 +288,8 @@ impl Aurora {
                 Event::Failed(reason) => {
                     let title = self.current_track().map(|t| t.title.clone()).unwrap_or_default();
                     self.notify_toast(format!("Não foi possível tocar “{title}”: {reason}"));
-                    self.failures += 1;
-                    if self.failures < 5
-                        && let Some(next) = self.queue.next(true)
+                    if self.playback.note_failure()
+                        && let Some(next) = self.playback.queue.next(true)
                     {
                         self.start_track(next, Duration::ZERO, false, cx);
                     }

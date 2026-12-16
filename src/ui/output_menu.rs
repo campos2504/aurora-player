@@ -62,16 +62,16 @@ impl Aurora {
     /// Volta para o dispositivo escolhido quando ele reaparece (ou abre algum, se não havia nenhum).
     fn output_devices_changed(&mut self, cx: &mut Context<Self>) {
         let names: Vec<&str> = self.audio_out.devices.iter().map(|d| d.name.as_str()).collect();
-        match (self.engine.output(), self.st.output_device.clone()) {
+        match (self.playback.output.output(), self.st.output_device.clone()) {
             (None, _) if !names.is_empty() => {
                 self.apply_output(cx);
-                if let Some(out) = self.engine.output() {
+                if let Some(out) = self.playback.output.output() {
                     self.notify_toast(format!("Saída de áudio: {}", out.device));
                 }
             }
             (Some(out), Some(wanted)) if out.fell_back && output::match_device(&names, &wanted).is_some() => {
                 self.apply_output(cx);
-                if self.engine.output().is_some_and(|o| !o.fell_back) {
+                if self.playback.output.output().is_some_and(|o| !o.fell_back) {
                     self.notify_toast(format!("“{wanted}” voltou · reprodução retomada nele"));
                 }
             }
@@ -80,14 +80,14 @@ impl Aurora {
     }
 
     pub fn select_output(&mut self, device: Option<String>, cx: &mut Context<Self>) {
-        let fell_back = self.engine.output().is_none_or(|o| o.fell_back);
+        let fell_back = self.playback.output.output().is_none_or(|o| o.fell_back);
         if self.st.output_device == device && !fell_back {
             return;
         }
         self.st.output_device = device;
         self.mark_dirty();
         self.apply_output(cx);
-        match (self.engine.output(), &self.st.output_device) {
+        match (self.playback.output.output(), &self.st.output_device) {
             (Some(out), Some(wanted)) if out.fell_back => {
                 self.notify_toast(format!("Não foi possível abrir “{wanted}” · tocando em {}", out.device))
             }
@@ -117,12 +117,12 @@ impl Aurora {
 
     /// Reabre a saída com as escolhas atuais e retoma a faixa na mesma posição e estado.
     fn apply_output(&mut self, cx: &mut Context<Self>) {
-        let loaded = self.engine.is_loaded();
-        let resume = self.now.as_ref().filter(|_| loaded).map(|n| (n.track, n.counted));
-        let playing = loaded && !self.engine.is_paused();
-        let pos = self.engine.position();
-        self.transition = None;
-        if let Err(err) = self.engine.set_output(self.st.output_device.clone(), self.st.bit_perfect) {
+        let loaded = self.playback.output.is_loaded();
+        let resume = self.playback.now.as_ref().filter(|_| loaded).map(|n| (n.track, n.counted));
+        let playing = loaded && !self.playback.output.is_paused();
+        let pos = self.playback.output.position();
+        self.playback.transition = None;
+        if let Err(err) = self.playback.output.set_output(self.st.output_device.clone(), self.st.bit_perfect) {
             self.notify_toast(format!("Sem saída de áudio: {err}"));
             cx.notify();
             return;
@@ -131,11 +131,11 @@ impl Aurora {
             if self.is_casting() {
                 // Transmitindo, o motor local só guarda a faixa pausada.
                 if let Some(media) = self.track(idx).map(|t| t.media()) {
-                    let _ = self.engine.load(media, pos, true, self.gain_for(idx));
+                    let _ = self.playback.output.load(media, pos, true, self.gain_for(idx));
                 }
             } else {
                 self.start_track(idx, pos, !playing, cx);
-                if let Some(n) = &mut self.now
+                if let Some(n) = &mut self.playback.now
                     && n.track == idx
                 {
                     n.counted = counted;
@@ -148,10 +148,10 @@ impl Aurora {
     /// Chamado a cada `tick`: dispositivo perdido e releitura periódica da lista.
     pub(super) fn output_tick(&mut self, cx: &mut Context<Self>) -> bool {
         let mut changed = false;
-        if self.engine.take_device_lost() {
-            let before = self.engine.output().map(|o| o.device.clone());
+        if self.playback.output.take_device_lost() {
+            let before = self.playback.output.output().map(|o| o.device.clone());
             self.apply_output(cx);
-            match self.engine.output() {
+            match self.playback.output.output() {
                 Some(out) if out.fell_back || Some(&out.device) != before.as_ref() => {
                     self.notify_toast(format!("Saída de áudio desconectada — usando {}", out.device))
                 }
@@ -161,7 +161,7 @@ impl Aurora {
             changed = true;
         }
         let visible = self.popover == Some(Popover::Output) || self.page == Page::Settings;
-        let waiting = self.engine.output().is_none_or(|o| o.fell_back);
+        let waiting = self.playback.output.output().is_none_or(|o| o.fell_back);
         if (visible || waiting) && self.audio_out.refreshed.is_none_or(|t| t.elapsed() > REFRESH_EVERY) {
             self.refresh_outputs(cx);
         }
@@ -173,19 +173,19 @@ impl Aurora {
         if self.is_casting() {
             return None;
         }
-        let out = self.engine.output()?;
+        let out = self.playback.output.output()?;
         let khz = out.sample_rate as f32 / 1000.0;
         let rate = if out.sample_rate.is_multiple_of(1000) { format!("{khz:.0} kHz") } else { format!("{khz:.1} kHz") };
-        Some(match (self.st.bit_perfect, self.engine.is_bit_perfect_now()) {
+        Some(match (self.st.bit_perfect, self.playback.output.is_bit_perfect_now()) {
             (true, true) => format!("Saída: {rate} · bit-perfect"),
-            (true, false) if self.engine.is_loaded() => format!("Saída: {rate} · reamostrado"),
+            (true, false) if self.playback.output.is_loaded() => format!("Saída: {rate} · reamostrado"),
             _ => format!("Saída: {rate}"),
         })
     }
 
     /// Linhas de dispositivos (compartilhadas pelo popover e pelo card dos ajustes).
     fn output_rows(&self, prefix: &'static str, close: bool, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let out = self.engine.output();
+        let out = self.playback.output.output();
         let wanted = self.st.output_device.clone();
         let format = out.map(output::describe).unwrap_or_default();
         let default_name = self.audio_out.devices.iter().find(|d| d.is_default).map(|d| d.name.clone());
@@ -276,13 +276,13 @@ impl Aurora {
     // ───────────────────────────── ajustes ─────────────────────────────
 
     pub(super) fn render_output_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let status = match (self.engine.output(), &self.engine.device_error) {
+        let status = match (self.playback.output.output(), &self.playback.output.device_error) {
             (Some(out), _) => {
                 let mut s = format!("Em uso: {} · {} · {} canais", out.device, output::describe(out), out.channels);
                 if self.st.bit_perfect {
-                    s.push_str(if self.engine.is_bit_perfect_now() {
+                    s.push_str(if self.playback.output.is_bit_perfect_now() {
                         " · bit-perfect"
-                    } else if self.engine.is_loaded() {
+                    } else if self.playback.output.is_loaded() {
                         " · o dispositivo não aceita a taxa desta faixa (reamostrando)"
                     } else {
                         ""

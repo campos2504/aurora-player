@@ -240,7 +240,7 @@ impl Aurora {
         let Some((idx, t)) = self.rows.get(i).and_then(|&ix| Some((ix, self.library.get(ix)?))) else {
             return div().into_any_element();
         };
-        let playing_this = self.now.as_ref().is_some_and(|n| n.track == idx);
+        let playing_this = self.playback.now.as_ref().is_some_and(|n| n.track == idx);
         let selected = self.selection.contains(row);
         let fav = self.st.favorites.contains(&t.path);
         let plays = self.st.play_counts.get(&t.path).copied().unwrap_or(0);
@@ -345,7 +345,7 @@ impl Aurora {
         let Some((idx, t)) = self.rows.get(row).and_then(|&i| Some((i, self.library.get(i)?))) else {
             return div().into_any_element();
         };
-        if self.now.as_ref().is_some_and(|n| n.track == idx) {
+        if self.playback.now.as_ref().is_some_and(|n| n.track == idx) {
             return mini_bars(&self.spectrum.bars, theme, self.is_playing()).into_any_element();
         }
         let album_page = matches!(self.page, Page::Album(_));

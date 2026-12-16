@@ -59,7 +59,7 @@ impl Aurora {
         .on_action(cx.listener(|this, _: &ShowQueue, _, cx| this.navigate(Page::Queue, cx)))
         .on_action(cx.listener(|this, _: &ShowLibrary, _, cx| this.navigate(Page::Songs, cx)))
         .on_action(cx.listener(|this, _: &ToggleLike, _, cx| {
-            if let Some(n) = &this.now {
+            if let Some(n) = &this.playback.now {
                 let t = n.track;
                 this.toggle_favorite(t);
             }

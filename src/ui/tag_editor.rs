@@ -136,7 +136,7 @@ impl Aurora {
         }
         let (_, mut tracks) = self.selected_rows_tracks();
         if tracks.is_empty()
-            && let Some(n) = &self.now
+            && let Some(n) = &self.playback.now
         {
             tracks.push(n.track);
         }
@@ -290,7 +290,7 @@ impl Aurora {
     /// Arquivos que o motor de áudio pode estar lendo agora.
     fn busy_tag_paths(&self) -> Vec<PathBuf> {
         let mut v: Vec<PathBuf> = self.current_track().map(|t| t.file_path().to_path_buf()).into_iter().collect();
-        if let Some(Transition::Gapless(i)) = self.transition
+        if let Some(Transition::Gapless(i)) = self.playback.transition
             && let Some(t) = self.track(i)
         {
             v.push(t.file_path().to_path_buf());

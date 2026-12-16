@@ -16,8 +16,8 @@ use crate::ui::*;
 
 impl Aurora {
     pub(super) fn render_queue(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        self.selection.retain_below(self.queue.items.len());
-        let total: u64 = self.queue.items.iter().filter_map(|&i| self.track(i)).map(|t| t.duration_ms).sum();
+        self.selection.retain_below(self.playback.queue.items.len());
+        let total: u64 = self.playback.queue.items.iter().filter_map(|&i| self.track(i)).map(|t| t.duration_ms).sum();
         let header = div()
             .flex()
             .items_end()
@@ -26,7 +26,7 @@ impl Aurora {
             .pt(px(4.0))
             .pb(px(18.0))
             .child(div().child(page_kicker("Reprodução", theme)).child(page_title("Fila", 40.0)).child(page_subtitle(
-                format!("{} · {}", plural(self.queue.items.len(), "faixa", "faixas"), format_long(total)),
+                format!("{} · {}", plural(self.playback.queue.items.len(), "faixa", "faixas"), format_long(total)),
                 theme,
             )))
             .child(
@@ -35,7 +35,7 @@ impl Aurora {
                     .gap(px(10.0))
                     .child(pill_button("q-current", Some(Icon::Disc), "Ir para a atual", false, theme).on_click(
                         cx.listener(|this, _, _, cx| {
-                            if let Some(p) = this.queue.pos {
+                            if let Some(p) = this.playback.queue.pos {
                                 this.list_scroll.scroll_to_item(p, ScrollStrategy::Center);
                             }
                             cx.notify()
@@ -43,7 +43,7 @@ impl Aurora {
                     ))
                     .child(pill_button("q-clear", Some(Icon::Trash), "Limpar próximas", false, theme).on_click(
                         cx.listener(|this, _, _, cx| {
-                            this.queue.clear_upcoming();
+                            this.playback.queue.clear_upcoming();
                             this.queue_changed();
                             this.selection.clear();
                             this.mark_dirty();
@@ -52,7 +52,7 @@ impl Aurora {
                     )),
             );
 
-        let body: AnyElement = if self.queue.items.is_empty() {
+        let body: AnyElement = if self.playback.queue.items.is_empty() {
             empty_state(8.0)
                 .child(icon(Icon::Queue, 36.0, theme.text_faint))
                 .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("A fila está vazia"))
@@ -61,7 +61,7 @@ impl Aurora {
         } else {
             uniform_list(
                 "queue",
-                self.queue.items.len(),
+                self.playback.queue.items.len(),
                 cx.processor(|this, range: Range<usize>, _window, cx| {
                     range.map(|i| this.render_queue_row(i, cx)).collect::<Vec<_>>()
                 }),
@@ -77,13 +77,13 @@ impl Aurora {
     fn render_queue_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
         let row = RowIx(i);
-        let Some(t) = self.queue.items.get(i).and_then(|&ix| self.library.get(ix)) else {
+        let Some(t) = self.playback.queue.items.get(i).and_then(|&ix| self.library.get(ix)) else {
             return div().into_any_element();
         };
-        let current = self.queue.pos == Some(i);
-        let past = self.queue.pos.is_some_and(|p| i < p);
+        let current = self.playback.queue.pos == Some(i);
+        let past = self.playback.queue.pos.is_some_and(|p| i < p);
         let hover = theme.glass_hover;
-        let last = self.queue.items.len() - 1;
+        let last = self.playback.queue.items.len() - 1;
         let selected = self.selection.contains(row);
         let accent = theme.accent;
         // Botões pequenos de cada linha (subir, descer, remover).
@@ -92,7 +92,7 @@ impl Aurora {
                 .size(px(30.0))
         };
         self.list_row(("qrow", i), row, DragSource::Queue, cx, |this, row, cx| {
-            if let Some(i) = this.queue.jump(row.0) {
+            if let Some(i) = this.playback.queue.jump(row.0) {
                 this.start_track(i, std::time::Duration::ZERO, false, cx);
             }
         })

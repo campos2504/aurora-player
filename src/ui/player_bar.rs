@@ -54,7 +54,7 @@ impl Aurora {
     fn bar_now_playing(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let track = self.current_track();
         let playing = self.is_playing();
-        let idx = self.now.as_ref().map(|n| n.track);
+        let idx = self.playback.now.as_ref().map(|n| n.track);
         let fav = idx.is_some_and(|i| self.is_favorite(i));
         div()
             .flex()
@@ -107,7 +107,7 @@ impl Aurora {
     /// Centro, em cima: aleatório, anterior, tocar/pausar, próxima e repetir.
     fn bar_controls(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let playing = self.is_playing();
-        let repeat_icon = if self.queue.repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat };
+        let repeat_icon = if self.playback.queue.repeat == Repeat::One { Icon::RepeatOne } else { Icon::Repeat };
         // Botão com um pontinho embaixo quando ligado.
         let with_dot = |button: gpui::Stateful<Div>, active: bool| {
             div()
@@ -117,29 +117,35 @@ impl Aurora {
                 .child(button)
                 .child(div().size(px(4.0)).rounded_full().mt(px(-6.0)).when(active, |el| el.bg(theme.accent)))
         };
-        let shuffle = icon_button("shuffle", Icon::Shuffle, 16.0, toggle_color(self.queue.shuffle, theme), theme)
-            .tip("Aleatório")
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.toggle_shuffle();
-                cx.notify()
-            }));
-        let repeat =
-            icon_button("repeat", repeat_icon, 16.0, toggle_color(self.queue.repeat != Repeat::Off, theme), theme)
-                .tip(match self.queue.repeat {
-                    Repeat::Off => "Repetir: desligado",
-                    Repeat::All => "Repetir: tudo",
-                    Repeat::One => "Repetir: esta faixa",
-                })
+        let shuffle =
+            icon_button("shuffle", Icon::Shuffle, 16.0, toggle_color(self.playback.queue.shuffle, theme), theme)
+                .tip("Aleatório")
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.cycle_repeat();
+                    this.toggle_shuffle();
                     cx.notify()
                 }));
+        let repeat = icon_button(
+            "repeat",
+            repeat_icon,
+            16.0,
+            toggle_color(self.playback.queue.repeat != Repeat::Off, theme),
+            theme,
+        )
+        .tip(match self.playback.queue.repeat {
+            Repeat::Off => "Repetir: desligado",
+            Repeat::All => "Repetir: tudo",
+            Repeat::One => "Repetir: esta faixa",
+        })
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.cycle_repeat();
+            cx.notify()
+        }));
         div()
             .flex()
             .items_center()
             .justify_center()
             .gap(px(10.0))
-            .child(with_dot(shuffle, self.queue.shuffle))
+            .child(with_dot(shuffle, self.playback.queue.shuffle))
             .child(
                 icon_button("prev", Icon::SkipBack, 18.0, theme.text, theme)
                     .on_click(cx.listener(|this, _, _, cx| this.previous(cx))),
@@ -164,7 +170,7 @@ impl Aurora {
                 icon_button("next", Icon::SkipForward, 18.0, theme.text, theme)
                     .on_click(cx.listener(|this, _, _, cx| this.next(cx))),
             )
-            .child(with_dot(repeat, self.queue.repeat != Repeat::Off))
+            .child(with_dot(repeat, self.playback.queue.repeat != Repeat::Off))
     }
 
     /// Centro, embaixo: tempo decorrido, barra de progresso arrastável e duração.
@@ -193,7 +199,7 @@ impl Aurora {
                     .on_mouse_down(
                         MouseButton::Left,
                         cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            if this.engine.is_loaded() {
+                            if this.playback.output.is_loaded() {
                                 this.begin_drag(Drag::Seek, ev.position, cx);
                             }
                             cx.stop_propagation();
@@ -254,7 +260,7 @@ impl Aurora {
             )
             .child(self.speed_button(theme, cx))
             .child(
-                icon_button("btn-sleep", Icon::Moon, 15.0, on(self.sleep.is_some()), theme)
+                icon_button("btn-sleep", Icon::Moon, 15.0, on(self.playback.sleep.is_some()), theme)
                     .tip("Timer de sono")
                     .on_click(cx.listener(|this, _, _, cx| {
                         this.toggle_popover(Popover::Sleep);

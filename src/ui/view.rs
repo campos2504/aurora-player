@@ -156,7 +156,7 @@ impl Aurora {
                         })),
                 )
             })
-            .when_some(self.sleep, |el, sleep| {
+            .when_some(self.playback.sleep, |el, sleep| {
                 let label = match sleep {
                     SleepTimer::EndOfTrack => "Fim da faixa".to_string(),
                     SleepTimer::At(at) => {

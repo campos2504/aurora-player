@@ -347,8 +347,8 @@ mod tests {
     #[test]
     fn repeat_all_wraps_and_repeat_one_sticks() {
         let mut q = Queue::default();
-        q.repeat = Repeat::All;
         q.set(vec![1, 2], 1);
+        q.repeat = Repeat::All;
         assert_eq!(q.next(false), Some(1));
         q.repeat = Repeat::One;
         assert_eq!(q.next(false), Some(1));

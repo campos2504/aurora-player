@@ -78,9 +78,9 @@ fn main() {
         cx.update_window(window.into(), |view, window, cx| {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
-                if app.now.is_none() {
+                if app.playback.now.is_none() {
                     let items: Vec<TrackIx> = app.library.ixs().collect();
-                    app.queue.set(items, 0);
+                    app.playback.queue.set(items, 0);
                     app.start_track(ix(0), std::time::Duration::from_secs(9), true, cx);
                     app.toggle_favorite(ix(2));
                 }
@@ -328,7 +328,7 @@ fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: 
     }
     shot(cx, window, dir, "34-sleep-badge", |app, _, _| {
         app.page = Page::Songs;
-        app.sleep = Some(SleepTimer::EndOfTrack);
+        app.playback.sleep = Some(SleepTimer::EndOfTrack);
     });
     for (name, page) in [
         ("35-artists", Page::Artists),
@@ -341,7 +341,7 @@ fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: 
         ("42-smart-empty", Page::Smart(1)),
     ] {
         shot(cx, window, dir, name, |app, _, _| {
-            app.sleep = None;
+            app.playback.sleep = None;
             app.page = page;
         });
     }
