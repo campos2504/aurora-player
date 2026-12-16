@@ -2,13 +2,16 @@
 
 mod cast_menu;
 mod dnd;
+mod folder_view;
 mod input;
 mod now_playing;
 mod online;
 mod overlays;
 mod pages;
 mod player_bar;
+mod rating;
 pub mod selection;
+mod smart_ui;
 pub mod theme;
 mod view;
 mod widgets;
@@ -131,6 +134,10 @@ pub enum Page {
     Artist(usize),
     Genre(usize),
     Playlist(usize),
+    Smart(usize),
+    RecentlyAdded,
+    Folders,
+    Folder(usize),
 }
 
 impl Page {
@@ -145,6 +152,10 @@ impl Page {
                 | Page::Artist(_)
                 | Page::Genre(_)
                 | Page::Playlist(_)
+                | Page::Smart(_)
+                | Page::RecentlyAdded
+                | Page::Folders
+                | Page::Folder(_)
         )
     }
 }
@@ -157,6 +168,8 @@ pub enum SortKey {
     Album,
     Duration,
     Plays,
+    Added,
+    Rating,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +285,7 @@ pub struct Aurora {
     pub sleep: Option<SleepTimer>,
     pub toast: Option<(String, Instant)>,
     pub cast: crate::cast::CastState,
+    pub smart: smart_ui::SmartUi,
 
     pub accent: Hsla,
     pub target_accent: Hsla,
@@ -364,6 +378,7 @@ impl Aurora {
             sleep: None,
             toast: None,
             cast: Default::default(),
+            smart: Default::default(),
             accent,
             target_accent: accent,
             window_title: String::new(),
@@ -464,6 +479,10 @@ impl Aurora {
             if let Page::Album(a) = page {
                 self.queue_album_cover(a, cx);
             }
+            // Ordem aleatória nova a cada visita (estável enquanto a página fica aberta).
+            if let Page::Smart(_) = page {
+                self.smart.seed = rand::random();
+            }
         }
         cx.notify();
     }
@@ -485,7 +504,10 @@ impl Aurora {
             self.search.text.clone(),
             self.sort.0,
             self.sort.1,
-            self.library.tracks.len() ^ self.st.playlists.len() << 32 ^ self.st.favorites.len() << 48,
+            self.library.tracks.len()
+                ^ self.st.playlists.len() << 32
+                ^ self.st.favorites.len() << 48
+                ^ self.st.smart_playlists.len() << 40,
         );
         if self.rows_key.as_ref() == Some(&key) {
             return;
@@ -516,6 +538,15 @@ impl Aurora {
                 .get(p)
                 .map(|pl| pl.tracks.iter().filter_map(|path| lib.by_path.get(path).copied()).collect())
                 .unwrap_or_default(),
+            Page::Smart(i) => self.smart_rows(i),
+            Page::RecentlyAdded => {
+                let mut v: Vec<usize> = (0..lib.tracks.len()).collect();
+                v.sort_by_key(|&i| std::cmp::Reverse(lib.tracks[i].added));
+                v.truncate(500);
+                v
+            }
+            Page::Folders => lib.folders.first().map(|f| f.tracks.clone()).unwrap_or_default(),
+            Page::Folder(f) => lib.folders.get(f).map(|f| f.tracks.clone()).unwrap_or_default(),
             _ => Vec::new(),
         };
         let mut rows: Vec<usize> =
@@ -536,6 +567,8 @@ impl Aurora {
                         let pb = self.st.play_counts.get(&tb.path).copied().unwrap_or(0);
                         pa.cmp(&pb)
                     }
+                    SortKey::Added => ta.added.cmp(&tb.added),
+                    SortKey::Rating => self.rating_of_path(&ta.path).cmp(&self.rating_of_path(&tb.path)),
                     SortKey::Natural => std::cmp::Ordering::Equal,
                 };
                 if asc { ord } else { ord.reverse() }
@@ -1364,6 +1397,7 @@ impl Aurora {
             Page::Album(_) => Page::Albums,
             Page::Artist(_) => Page::Artists,
             Page::Genre(_) => Page::Genres,
+            Page::Folder(_) => Page::Folders,
             p => p,
         };
         self.page = reset(self.page);
@@ -1577,6 +1611,7 @@ impl Aurora {
             {
                 now.counted = true;
                 let path = self.library.tracks[now.track].path.clone();
+                self.st.last_played.insert(path.clone(), crate::smart::now_secs());
                 *self.st.play_counts.entry(path).or_insert(0) += 1;
                 self.mark_dirty();
             }

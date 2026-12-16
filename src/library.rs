@@ -57,9 +57,21 @@ pub struct Track {
     #[serde(default)]
     pub analyzed: bool,
     pub modified: u64,
+    /// Quando a faixa entrou na biblioteca (segundos Unix); preservado entre varreduras.
+    #[serde(default)]
+    pub added: u64,
+    /// Tag de coletânea (COMPILATION/TCMP/cpil).
+    #[serde(default)]
+    pub compilation: bool,
+    /// Coletânea detectada (tag ou muitos artistas no mesmo álbum), calculada nos índices.
+    #[serde(skip)]
+    pub various: bool,
     #[serde(skip)]
     pub search_key: String,
 }
+
+/// Artista do álbum usado para coletâneas sem "artista do álbum" definido.
+pub const VARIOUS_ARTISTS: &str = "Vários artistas";
 
 impl Track {
     pub fn display_artist(&self) -> &str {
@@ -70,8 +82,20 @@ impl Track {
         if self.album.is_empty() { "Álbum desconhecido" } else { &self.album }
     }
 
+    /// Artista do álbum efetivo: a tag, "Vários artistas" em coletâneas ou o artista da faixa.
+    pub fn album_artist_name(&self) -> &str {
+        if !self.album_artist.is_empty() {
+            &self.album_artist
+        } else if self.various {
+            VARIOUS_ARTISTS
+        } else {
+            self.display_artist()
+        }
+    }
+
     pub fn album_key(&self) -> String {
-        let artist = if self.album_artist.is_empty() { &self.artist } else { &self.album_artist };
+        let artist =
+            if self.album_artist.is_empty() && !self.various { &self.artist } else { self.album_artist_name() };
         format!("{}\u{1f}{}", self.album.to_lowercase(), artist.to_lowercase())
     }
 
@@ -121,6 +145,8 @@ pub struct Library {
     pub artists: Vec<Group>,
     pub genres: Vec<Group>,
     pub by_path: HashMap<PathBuf, usize>,
+    /// Árvore de pastas; o primeiro nó é a raiz.
+    pub folders: Vec<crate::folders::FolderNode>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -143,6 +169,10 @@ impl Library {
         });
         for t in &mut tracks {
             t.build_search_key();
+            // Caches antigos não tinham a data de entrada: usa a modificação do arquivo.
+            if t.added == 0 {
+                t.added = t.modified;
+            }
         }
         let mut lib = Library { tracks, ..Default::default() };
         lib.rebuild_indexes();
@@ -150,6 +180,7 @@ impl Library {
     }
 
     fn rebuild_indexes(&mut self) {
+        detect_compilations(&mut self.tracks);
         self.by_path = self.tracks.iter().enumerate().map(|(i, t)| (t.path.clone(), i)).collect();
 
         let mut albums: BTreeMap<String, Album> = BTreeMap::new();
@@ -162,7 +193,7 @@ impl Library {
             let key = t.album_key();
             let album = albums.entry(key.clone()).or_insert_with(|| Album {
                 title: t.display_album().to_string(),
-                artist: if t.album_artist.is_empty() { t.display_artist().to_string() } else { t.album_artist.clone() },
+                artist: t.album_artist_name().to_string(),
                 year: t.year,
                 cover: None,
                 accent: None,
@@ -179,7 +210,7 @@ impl Library {
                 album.year = t.year;
             }
 
-            let artist_name = if t.album_artist.is_empty() { t.display_artist() } else { &t.album_artist };
+            let artist_name = t.album_artist_name();
             let a = artists
                 .entry(fold(artist_name))
                 .or_insert_with(|| (artist_name.to_string(), Vec::new(), Default::default(), None));
@@ -200,7 +231,33 @@ impl Library {
             }
         }
 
+        // Faixas de coletâneas também aparecem na página do artista, se ele já tiver álbuns próprios.
+        for (i, t) in self.tracks.iter().enumerate() {
+            if t.various
+                && t.album_artist.is_empty()
+                && let Some(a) = artists.get_mut(&fold(t.display_artist()))
+            {
+                a.1.push(i);
+            }
+        }
+        for a in artists.values_mut() {
+            a.1.sort_unstable();
+            a.1.dedup();
+        }
+
         let mut albums: Vec<Album> = albums.into_values().collect();
+        // Coletâneas e álbuns com vários discos: ordem por disco e faixa, não pela da biblioteca.
+        for a in &mut albums {
+            let tracks = &self.tracks;
+            a.tracks.sort_by(|&x, &y| {
+                let (tx, ty) = (&tracks[x], &tracks[y]);
+                tx.disc_no
+                    .unwrap_or(1)
+                    .cmp(&ty.disc_no.unwrap_or(1))
+                    .then(tx.track_no.unwrap_or(0).cmp(&ty.track_no.unwrap_or(0)))
+                    .then(x.cmp(&y))
+            });
+        }
         albums.sort_by(|a, b| {
             fold(&a.artist).cmp(&fold(&b.artist)).then(a.year.cmp(&b.year)).then(a.title.cmp(&b.title))
         });
@@ -213,6 +270,7 @@ impl Library {
             .into_values()
             .map(|(name, tracks, albums, cover)| Group { name, tracks, albums: albums.len(), cover })
             .collect();
+        self.folders = crate::folders::build(&self.tracks);
     }
 
     /// Recalcula álbuns/artistas/gêneros depois de mudar capas, sem reordenar as faixas
@@ -246,6 +304,33 @@ impl Library {
             let tmp = path.with_extension("tmp");
             if fs::write(&tmp, json).is_ok() {
                 let _ = fs::rename(tmp, path);
+            }
+        }
+    }
+}
+
+/// Marca como coletânea as faixas sem "artista do álbum" que têm a tag de coletânea
+/// ou que estão num álbum (mesmo título, mesma pasta) com muitos artistas diferentes.
+fn detect_compilations(tracks: &mut [Track]) {
+    let mut groups: HashMap<(String, PathBuf), Vec<usize>> = HashMap::new();
+    for (i, t) in tracks.iter_mut().enumerate() {
+        t.various = t.album_artist.is_empty() && t.compilation;
+        if t.album_artist.is_empty() && !t.album.is_empty() {
+            let dir = t.path.parent().map(Path::to_path_buf).unwrap_or_default();
+            groups.entry((fold(&t.album), dir)).or_default().push(i);
+        }
+    }
+    for members in groups.values() {
+        let mut counts: HashMap<String, usize> = HashMap::new();
+        for &i in members {
+            *counts.entry(fold(tracks[i].display_artist())).or_default() += 1;
+        }
+        let top = counts.values().copied().max().unwrap_or(0);
+        // Três ou mais artistas e nenhum com metade das faixas: é coletânea.
+        let flagged = members.iter().any(|&i| tracks[i].compilation);
+        if flagged || (counts.len() >= 3 && top * 2 < members.len()) {
+            for &i in members {
+                tracks[i].various = true;
             }
         }
     }
@@ -307,6 +392,9 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
     files.dedup();
 
     let covers_dir = paths::covers_dir();
+    // Na primeira importação a data de entrada vem do arquivo; depois, é o momento em que apareceu.
+    let initial = previous.is_empty();
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut cover_cache: HashMap<PathBuf, Option<(PathBuf, Option<u32>)>> = HashMap::new();
     let mut out = Vec::with_capacity(files.len());
     for path in files {
@@ -322,7 +410,14 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
             .get(&path)
             .filter(|t| t.modified == modified && t.cover.as_ref().is_none_or(|c| c.exists()))
             .cloned();
-        let track = reused.unwrap_or_else(|| read_track(&path, modified, &covers_dir, &mut cover_cache));
+        let mut track = reused.unwrap_or_else(|| read_track(&path, modified, &covers_dir, &mut cover_cache));
+        if track.added == 0 {
+            track.added = match previous.get(&path).map(|t| t.added).filter(|&a| a > 0) {
+                Some(a) => a,
+                None if initial => modified.min(now),
+                None => now,
+            };
+        }
         out.push(track);
         progress.done.fetch_add(1, Ordering::Relaxed);
     }
@@ -360,6 +455,9 @@ pub fn read_track(
                 track.year = tag.date().map(|d| d.year);
                 track.track_no = tag.track();
                 track.disc_no = tag.disk();
+                track.compilation = tag
+                    .get_string(ItemKey::FlagCompilation)
+                    .is_some_and(|v| matches!(v.trim().to_ascii_lowercase().as_str(), "1" | "true" | "yes"));
                 track.replay_gain_db = tag.get_string(ItemKey::ReplayGainTrackGain).and_then(parse_gain);
                 track.replay_gain_album_db = tag.get_string(ItemKey::ReplayGainAlbumGain).and_then(parse_gain);
                 track.peak = tag.get_string(ItemKey::ReplayGainTrackPeak).and_then(|p| p.trim().parse().ok());
@@ -485,5 +583,90 @@ mod tests {
         assert_eq!(lib.artists.len(), 2);
         assert_eq!(lib.tracks[0].title, "a");
         assert_eq!(lib.by_path[&PathBuf::from("/c.mp3")], 2);
+    }
+
+    fn comp_track(dir: &str, title: &str, artist: &str, album: &str, n: u32) -> Track {
+        Track {
+            path: PathBuf::from(format!("{dir}/{title}.mp3")),
+            title: title.into(),
+            artist: artist.into(),
+            album: album.into(),
+            track_no: Some(n),
+            ..Default::default()
+        }
+    }
+
+    #[test]
+    fn detects_compilations() {
+        let lib = Library::from_tracks(vec![
+            // Muitos artistas no mesmo álbum e pasta: coletânea.
+            comp_track("/c/hits", "h1", "Zeca", "Hits 2000", 1),
+            comp_track("/c/hits", "h2", "Ana", "Hits 2000", 2),
+            comp_track("/c/hits", "h3", "Bia", "Hits 2000", 3),
+            comp_track("/c/hits", "h4", "Caio", "Hits 2000", 4),
+            // Álbum normal com participações: não é coletânea.
+            comp_track("/c/solo", "s1", "Ana", "Solo", 1),
+            comp_track("/c/solo", "s2", "Ana", "Solo", 2),
+            comp_track("/c/solo", "s3", "Ana feat. Bia", "Solo", 3),
+            comp_track("/c/solo", "s4", "Ana feat. Caio", "Solo", 4),
+            // Tag de coletânea com um artista só.
+            Track { compilation: true, ..comp_track("/c/tag", "t1", "Duda", "Tributo", 1) },
+        ]);
+        let hits = lib.albums.iter().find(|a| a.title == "Hits 2000").unwrap();
+        assert_eq!(hits.artist, VARIOUS_ARTISTS);
+        assert_eq!(hits.tracks.len(), 4);
+        // Ordem pelo número da faixa, não pelo artista.
+        let titles: Vec<&str> = hits.tracks.iter().map(|&i| lib.tracks[i].title.as_str()).collect();
+        assert_eq!(titles, vec!["h1", "h2", "h3", "h4"]);
+        assert_eq!(lib.albums.iter().find(|a| a.title == "Solo").unwrap().artist, "Ana");
+        assert_eq!(lib.albums.iter().find(|a| a.title == "Tributo").unwrap().artist, VARIOUS_ARTISTS);
+        // Artistas de uma faixa só em coletâneas não poluem a lista de artistas…
+        let names: Vec<&str> = lib.artists.iter().map(|a| a.name.as_str()).collect();
+        assert!(!names.contains(&"Zeca") && !names.contains(&"Caio"));
+        assert!(names.contains(&VARIOUS_ARTISTS));
+        // …mas a faixa da Ana na coletânea aparece na página dela.
+        let ana = lib.artists.iter().find(|a| a.name == "Ana").unwrap();
+        assert!(ana.tracks.iter().any(|&i| lib.tracks[i].title == "h2"));
+    }
+
+    #[test]
+    fn multi_disc_albums_order_by_disc() {
+        let mk = |title: &str, disc, n| Track { disc_no: Some(disc), ..comp_track("/d", title, "A", "Duplo", n) };
+        let lib = Library::from_tracks(vec![mk("b1", 2, 1), mk("a2", 1, 2), mk("a1", 1, 1), mk("b2", 2, 2)]);
+        let titles: Vec<&str> = lib.albums[0].tracks.iter().map(|&i| lib.tracks[i].title.as_str()).collect();
+        assert_eq!(titles, vec!["a1", "a2", "b1", "b2"]);
+    }
+
+    #[test]
+    fn scan_preserves_date_added() {
+        let dir = std::env::temp_dir().join(format!("aurora-added-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        fs::create_dir_all(&dir).unwrap();
+        fs::write(dir.join("a.mp3"), b"not really audio").unwrap();
+        let folders = vec![dir.clone()];
+
+        // Primeira importação: data de entrada = modificação do arquivo.
+        let first = scan(&folders, &HashMap::new(), Arc::new(ScanProgress::default()));
+        assert_eq!(first.len(), 1);
+        assert_eq!(first[0].added, first[0].modified);
+
+        // Uma faixa conhecida mantém a data, mesmo se o arquivo mudar e for relido.
+        let mut known = first[0].clone();
+        known.added = 1_000;
+        known.modified = 1;
+        let previous: HashMap<PathBuf, Track> = [(known.path.clone(), known)].into_iter().collect();
+        fs::write(dir.join("b.mp3"), b"new file").unwrap();
+        let second = scan(&folders, &previous, Arc::new(ScanProgress::default()));
+        let a = second.iter().find(|t| t.path.ends_with("a.mp3")).unwrap();
+        let b = second.iter().find(|t| t.path.ends_with("b.mp3")).unwrap();
+        assert_eq!(a.added, 1_000);
+        // Faixa nova numa biblioteca existente: entra com a hora atual.
+        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        assert!(b.added + 60 >= now);
+
+        // Caches antigos (sem `added`) ganham a data de modificação.
+        let old = Library::from_tracks(vec![Track { modified: 42, ..comp_track("/o", "x", "A", "B", 1) }]);
+        assert_eq!(old.tracks[0].added, 42);
+        let _ = fs::remove_dir_all(&dir);
     }
 }

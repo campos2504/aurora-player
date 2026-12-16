@@ -4,6 +4,7 @@ pub mod assets;
 pub mod audio;
 pub mod cast;
 pub mod dsp;
+pub mod folders;
 pub mod library;
 pub mod loudness;
 pub mod lyrics;
@@ -11,6 +12,7 @@ pub mod media;
 pub mod online;
 pub mod paths;
 pub mod queue;
+pub mod smart;
 pub mod state;
 pub mod ui;
 

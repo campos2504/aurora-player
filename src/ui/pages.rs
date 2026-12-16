@@ -14,7 +14,8 @@ use super::*;
 use crate::assets::Icon;
 
 const ROW_H: f32 = 56.0;
-const PAD: f32 = 28.0;
+pub(super) const PAD: f32 = 28.0;
+const STARS_W: f32 = 84.0;
 
 struct Hero {
     kicker: SharedString,
@@ -31,6 +32,7 @@ impl Aurora {
             Page::Queue => self.render_queue(theme, cx),
             Page::NowPlaying => self.render_now_playing(theme, window, cx),
             Page::Settings => self.render_settings(theme, cx),
+            Page::Folders | Page::Folder(_) => self.render_folder_page(theme, cx),
             _ => self.render_track_page(theme, cx),
         }
     }
@@ -52,6 +54,17 @@ impl Aurora {
             Page::Favorites => simple("Coleção", "Favoritas"),
             Page::Recent => simple("Histórico", "Tocadas recentemente"),
             Page::MostPlayed => simple("Estatísticas", "Mais tocadas"),
+            Page::RecentlyAdded => simple("Biblioteca", "Adicionadas recentemente"),
+            Page::Smart(i) => match self.st.smart_playlists.get(i) {
+                Some(pl) => Hero {
+                    kicker: "Playlist inteligente".into(),
+                    title: pl.name.clone().into(),
+                    subtitle: format!("{} · {}", pl.summary(), stats).into(),
+                    cover: Some(self.rows.first().and_then(|&i| lib.tracks[i].cover.clone())),
+                    round: false,
+                },
+                None => simple("Playlist inteligente", "—"),
+            },
             Page::Album(a) => match lib.albums.get(a) {
                 Some(album) => Hero {
                     kicker: "Álbum".into(),
@@ -149,6 +162,20 @@ impl Aurora {
                             this.open_modal(ModalKind::DeletePlaylist(p), window, cx)
                         })),
                 );
+        } else if let Page::Smart(i) = self.page {
+            actions = actions
+                .child(
+                    pill_button("smart-edit", Some(Icon::Wand), "Editar regras", false, theme)
+                        .on_click(cx.listener(move |this, _, window, cx| this.open_smart_editor(Some(i), window, cx))),
+                )
+                .child(
+                    icon_button("smart-delete", Icon::Trash, 17.0, theme.text_muted, theme)
+                        .tip("Excluir playlist inteligente")
+                        .on_click(cx.listener(move |this, _, _, cx| {
+                            this.smart.confirm_delete = Some(i);
+                            cx.notify()
+                        })),
+                );
         } else if self.page.is_track_list() && has_rows {
             actions = actions.child(
                 icon_button("hero-save", Icon::Plus, 17.0, theme.text_muted, theme)
@@ -230,7 +257,7 @@ impl Aurora {
         div().flex().flex_col().size_full().child(header).child(body).into_any_element()
     }
 
-    fn render_empty(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_empty(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let searching = !self.search.text.trim().is_empty();
         let (title, hint) = if self.library.tracks.is_empty() {
             if self.scan.is_some() {
@@ -249,6 +276,7 @@ impl Aurora {
                 Page::Playlist(_) => {
                     ("Playlist vazia", "Clique com o botão direito numa faixa → Adicionar à playlist.")
                 }
+                Page::Smart(_) => ("Nenhuma faixa corresponde", "Ajuste as regras em “Editar regras”."),
                 _ => ("Nada por aqui", ""),
             }
         };
@@ -285,7 +313,7 @@ impl Aurora {
             .into_any_element()
     }
 
-    fn render_columns(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub(super) fn render_columns(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let (key, asc) = self.sort;
         let col = |id: &'static str, label: &'static str, k: SortKey, cx: &mut Context<Self>| {
             let active = key == k;
@@ -327,19 +355,25 @@ impl Aurora {
                     .child(div().text_color(theme.text_faint).child("·"))
                     .child(col("col-artist", "ARTISTA", SortKey::Artist, cx)),
             )
-            .child(div().flex_basis(px(0.0)).flex_grow(2.0).min_w_0().child(col(
-                "col-album",
-                "ÁLBUM",
-                SortKey::Album,
-                cx,
-            )))
+            .child(
+                div()
+                    .flex_basis(px(0.0))
+                    .flex_grow(2.0)
+                    .min_w_0()
+                    .flex()
+                    .gap(px(6.0))
+                    .child(col("col-album", "ÁLBUM", SortKey::Album, cx))
+                    .child(div().text_color(theme.text_faint).child("·"))
+                    .child(col("col-added", "ADICIONADA", SortKey::Added, cx)),
+            )
+            .child(div().w(px(STARS_W)).child(col("col-rating", "AVALIAÇÃO", SortKey::Rating, cx)))
             .child(div().w(px(56.0)).flex().justify_end().child(col("col-plays", "PLAYS", SortKey::Plays, cx)))
             .child(div().w(px(32.0)))
             .child(div().w(px(56.0)).flex().justify_end().child(col("col-dur", "TEMPO", SortKey::Duration, cx)))
             .child(div().w(px(32.0)))
     }
 
-    fn render_track_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
+    pub(super) fn render_track_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
         let Some(&idx) = self.rows.get(row) else { return div().into_any_element() };
         let t = &self.library.tracks[idx];
@@ -357,13 +391,23 @@ impl Aurora {
         // Reordenar só faz sentido na ordem natural da playlist, sem filtro de busca.
         let reorder = playlist.filter(|_| self.sort.0 == SortKey::Natural && self.search.text.trim().is_empty());
         let drag = self.drag_value(row, source);
+        // Álbuns com vários discos: número "disco-faixa" e um rótulo no início de cada disco.
+        let album_page = matches!(self.page, Page::Album(_));
+        let multi_disc = album_page && self.rows.iter().any(|&i| self.library.tracks[i].disc_no.unwrap_or(1) > 1);
+        let disc = t.disc_no.unwrap_or(1);
+        let disc_start = multi_disc
+            && (row == 0
+                || self.rows.get(row - 1).is_some_and(|&p| self.library.tracks[p].disc_no.unwrap_or(1) != disc));
         let number: AnyElement = if playing_this {
             self.mini_bars(&theme, is_playing).into_any_element()
         } else {
-            let n =
-                if matches!(self.page, Page::Album(_)) { t.track_no.map_or(row + 1, |n| n as usize) } else { row + 1 };
-            div().text_color(theme.text_faint).child(n.to_string()).into_any_element()
+            let n = if album_page { t.track_no.map_or(row + 1, |n| n as usize) } else { row + 1 };
+            let label = if multi_disc { format!("{disc}-{n:02}") } else { n.to_string() };
+            div().text_color(theme.text_faint).child(label).into_any_element()
         };
+        let rating = self.rating_of_path(&t.path);
+        let show_added = self.sort.0 == SortKey::Added || self.page == Page::RecentlyAdded;
+        let added = show_added.then(|| format!("Adicionada em {}", crate::smart::format_date(t.added)));
 
         div()
             .id(("row", idx))
@@ -377,6 +421,19 @@ impl Aurora {
             .cursor_pointer()
             .text_size(px(13.0))
             .relative()
+            .group("track-row")
+            .when(disc_start, |el| {
+                el.child(
+                    div()
+                        .absolute()
+                        .top(px(3.0))
+                        .left(px(12.0))
+                        .text_size(px(9.0))
+                        .font_weight(FontWeight::BOLD)
+                        .text_color(accent)
+                        .child(format!("DISCO {disc}")),
+                )
+            })
             .when(playing_this && !selected, |el| el.bg(theme.accent_alpha(0.10)))
             .when(selected, |el| el.bg(theme.glass_active).child(selection_mark(&theme)))
             .hover(move |s| s.bg(hover))
@@ -442,9 +499,18 @@ impl Aurora {
                     .flex_basis(px(0.0))
                     .flex_grow(2.0)
                     .min_w_0()
-                    .truncate()
-                    .text_color(theme.text_muted)
-                    .child(t.display_album().to_string()),
+                    .flex()
+                    .flex_col()
+                    .child(div().truncate().text_color(theme.text_muted).child(t.display_album().to_string()))
+                    .when_some(added, |el, a| {
+                        el.child(div().truncate().text_size(px(11.0)).text_color(theme.text_faint).child(a))
+                    }),
+            )
+            .child(
+                div().w(px(STARS_W)).child(
+                    self.render_stars(format!("stars-{idx}"), vec![idx], 12.0, &theme, cx)
+                        .when(rating == 0, |el| el.invisible().group_hover("track-row", |s| s.visible())),
+                ),
             )
             .child(
                 div()

@@ -94,12 +94,15 @@ impl Render for Aurora {
             }))
             .on_action(cx.listener(|this, _: &AddFolder, _, cx| this.prompt_add_folder(cx)))
             .on_action(cx.listener(|this, _: &Rescan, _, cx| this.start_scan(cx)))
-            .on_action(cx.listener(|this, _: &Back, _, cx| {
+            .on_action(cx.listener(|this, _: &Back, window, cx| {
                 if this.menu.is_some() || this.popover.is_some() || this.modal.is_some() {
                     this.menu = None;
                     this.popover = None;
                     this.modal = None;
                     cx.notify();
+                } else if this.smart.editor.is_some() || this.smart.confirm_delete.is_some() {
+                    this.smart.confirm_delete = None;
+                    this.close_smart_editor(window, cx);
                 } else {
                     this.go_back(cx);
                 }
@@ -192,6 +195,7 @@ impl Aurora {
             self.library.genres.len(),
         );
         let search = self.render_search(theme, window, cx).into_any_element();
+        let smart = self.render_smart_section(theme, cx).into_any_element();
         let page = self.page;
         let mac = cfg!(target_os = "macos");
 
@@ -204,7 +208,10 @@ impl Aurora {
             let selected = page == target
                 || matches!(
                     (page, target),
-                    (Page::Album(_), Page::Albums) | (Page::Artist(_), Page::Artists) | (Page::Genre(_), Page::Genres)
+                    (Page::Album(_), Page::Albums)
+                        | (Page::Artist(_), Page::Artists)
+                        | (Page::Genre(_), Page::Genres)
+                        | (Page::Folder(_), Page::Folders)
                 );
             nav_item(id, ic, label, count, selected, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(target, cx)))
@@ -272,6 +279,7 @@ impl Aurora {
                     .child(item("nav-albums", Icon::Disc, "Álbuns".into(), Some(n_albums), Page::Albums, cx))
                     .child(item("nav-artists", Icon::User, "Artistas".into(), Some(n_artists), Page::Artists, cx))
                     .child(item("nav-genres", Icon::Tag, "Gêneros".into(), Some(n_genres), Page::Genres, cx))
+                    .child(item("nav-folders", Icon::Folder, "Pastas".into(), None, Page::Folders, cx))
                     .child(section_title("Para você", theme))
                     .child(item("nav-now", Icon::Sparkles, "Tocando agora".into(), None, Page::NowPlaying, cx))
                     .child(item("nav-queue", Icon::Queue, "Fila".into(), Some(self.queue.items.len()), Page::Queue, cx))
@@ -284,7 +292,9 @@ impl Aurora {
                         cx,
                     ))
                     .child(item("nav-recent", Icon::History, "Recentes".into(), None, Page::Recent, cx))
+                    .child(item("nav-added", Icon::Calendar, "Adicionadas".into(), None, Page::RecentlyAdded, cx))
                     .child(item("nav-top", Icon::Trending, "Mais tocadas".into(), None, Page::MostPlayed, cx))
+                    .child(smart)
                     .child(
                         div()
                             .flex()
@@ -653,8 +663,9 @@ fn brand(theme: &Theme) -> impl IntoElement {
         .child(div().text_size(px(17.0)).font_weight(FontWeight::BOLD).child("Aurora"))
 }
 
-fn section_title(label: &'static str, theme: &Theme) -> impl IntoElement {
+pub(super) fn section_title(label: &'static str, theme: &Theme) -> impl IntoElement {
     div()
+        .flex_none()
         .px(px(12.0))
         .pt(px(16.0))
         .pb(px(6.0))
@@ -664,7 +675,7 @@ fn section_title(label: &'static str, theme: &Theme) -> impl IntoElement {
         .child(label.to_uppercase())
 }
 
-fn nav_item(
+pub(super) fn nav_item(
     id: impl Into<gpui::ElementId>,
     ic: Icon,
     label: SharedString,
@@ -676,6 +687,7 @@ fn nav_item(
     div()
         .id(id)
         .flex()
+        .flex_none()
         .items_center()
         .gap(px(12.0))
         .h(px(34.0))
