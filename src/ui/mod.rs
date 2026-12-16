@@ -1,5 +1,6 @@
 //! Interface: um único `Entity<Aurora>` guarda o estado do player e desenha tudo.
 
+mod cast_menu;
 mod input;
 mod now_playing;
 mod overlays;
@@ -150,6 +151,7 @@ pub enum Popover {
     Speed,
     Sleep,
     Equalizer,
+    Cast,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -226,6 +228,7 @@ pub struct Aurora {
     pub popover: Option<Popover>,
     pub sleep: Option<SleepTimer>,
     pub toast: Option<(String, Instant)>,
+    pub cast: crate::cast::CastState,
 
     pub accent: Hsla,
     pub target_accent: Hsla,
@@ -303,6 +306,7 @@ impl Aurora {
             popover: None,
             sleep: None,
             toast: None,
+            cast: Default::default(),
             accent,
             target_accent: accent,
             window_title: String::new(),
@@ -348,10 +352,16 @@ impl Aurora {
     }
 
     pub fn is_playing(&self) -> bool {
+        if let Some(c) = &self.cast.session {
+            return c.is_playing();
+        }
         self.engine.is_loaded() && !self.engine.is_paused()
     }
 
     pub fn position_ms(&self) -> u64 {
+        if let Some(c) = &self.cast.session {
+            return c.position_ms();
+        }
         self.engine.position().as_millis() as u64
     }
 
@@ -527,6 +537,9 @@ impl Aurora {
     }
 
     pub fn start_track(&mut self, idx: usize, start: Duration, paused: bool, cx: &mut Context<Self>) {
+        if self.cast_start_track(idx, start, paused, cx) {
+            return;
+        }
         let Some(track) = self.library.tracks.get(idx).cloned() else { return };
         self.engine.params.set_track_gain_db(if self.st.replay_gain { track.replay_gain_db } else { None });
         match self.engine.load(&track.path, start, paused) {
@@ -591,6 +604,9 @@ impl Aurora {
     }
 
     pub fn toggle_play(&mut self, cx: &mut Context<Self>) {
+        if self.cast_toggle_play(cx) {
+            return;
+        }
         if self.engine.is_loaded() {
             if self.engine.is_paused() {
                 self.engine.play();
@@ -616,6 +632,9 @@ impl Aurora {
     }
 
     pub fn previous(&mut self, cx: &mut Context<Self>) {
+        if self.cast_previous(cx) {
+            return;
+        }
         if self.engine.is_loaded() && self.position_ms() > 3000 {
             self.engine.seek(Duration::ZERO);
         } else if let Some(idx) = self.queue.prev() {
@@ -625,6 +644,9 @@ impl Aurora {
     }
 
     pub fn stop(&mut self, cx: &mut Context<Self>) {
+        if self.cast_stop(cx) {
+            return;
+        }
         self.engine.stop();
         if let Some(media) = &mut self.media {
             media.set_playback(None, Duration::ZERO);
@@ -633,6 +655,9 @@ impl Aurora {
     }
 
     pub fn seek_to_fraction(&mut self, f: f32) {
+        if self.cast_seek_fraction(f) {
+            return;
+        }
         if let Some(t) = self.current_track() {
             let ms = (t.duration_ms as f32 * f.clamp(0.0, 1.0)) as u64;
             self.engine.seek(Duration::from_millis(ms));
@@ -641,6 +666,9 @@ impl Aurora {
     }
 
     pub fn seek_by(&mut self, secs: f64) {
+        if self.cast_seek_by(secs) {
+            return;
+        }
         if !self.engine.is_loaded() {
             return;
         }
@@ -651,6 +679,9 @@ impl Aurora {
     }
 
     pub fn set_volume(&mut self, v: f32) {
+        if self.cast_set_volume(v) {
+            return;
+        }
         self.st.volume = v.clamp(0.0, 1.0);
         self.st.muted = false;
         self.engine.set_volume(self.st.volume);
@@ -658,6 +689,9 @@ impl Aurora {
     }
 
     pub fn toggle_mute(&mut self) {
+        if self.cast_toggle_mute() {
+            return;
+        }
         self.st.muted = !self.st.muted;
         self.engine.set_volume(if self.st.muted { 0.0 } else { self.st.volume });
         self.mark_dirty();
@@ -693,6 +727,9 @@ impl Aurora {
     }
 
     fn sync_media_playback(&mut self) {
+        if self.cast_sync_media() {
+            return;
+        }
         let playing = if self.engine.is_loaded() { Some(!self.engine.is_paused()) } else { None };
         let pos = self.engine.position();
         if let Some(media) = &mut self.media {
@@ -1041,7 +1078,7 @@ impl Aurora {
     // ───────────────────────────── ciclo ─────────────────────────────
 
     fn tick(&mut self, cx: &mut Context<Self>) {
-        let mut changed = false;
+        let mut changed = self.cast_tick(cx);
 
         if self.engine.take_finished() {
             self.on_track_end(cx);

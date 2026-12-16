@@ -2,6 +2,7 @@
 
 pub mod assets;
 pub mod audio;
+pub mod cast;
 pub mod dsp;
 pub mod library;
 pub mod lyrics;

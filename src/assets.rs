@@ -166,6 +166,11 @@ const ICONS: &[(&str, bool, &str)] = &[
         r#"<path d="M9.94 15.5A2 2 0 0 0 8.5 14.06l-6.13-1.58a.5.5 0 0 1 0-.96L8.5 9.94A2 2 0 0 0 9.94 8.5l1.58-6.14a.5.5 0 0 1 .96 0L14.06 8.5A2 2 0 0 0 15.5 9.94l6.14 1.58a.5.5 0 0 1 0 .96L15.5 14.06a2 2 0 0 0-1.44 1.44l-1.58 6.13a.5.5 0 0 1-.96 0Z"/>"#,
     ),
     ("info", false, r#"<circle cx="12" cy="12" r="10"/><path d="M12 16v-4"/><path d="M12 8h.01"/>"#),
+    (
+        "cast",
+        false,
+        r#"<path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><line x1="2" x2="2.01" y1="20" y2="20"/>"#,
+    ),
 ];
 
 pub fn svg_source(name: &str) -> Option<String> {
@@ -242,6 +247,7 @@ pub enum Icon {
     Playlist,
     Sparkles,
     Info,
+    Cast,
 }
 
 impl Icon {
@@ -297,6 +303,7 @@ impl Icon {
             Icon::Playlist => "icons/playlist.svg",
             Icon::Sparkles => "icons/sparkles.svg",
             Icon::Info => "icons/info.svg",
+            Icon::Cast => "icons/cast.svg",
         }
     }
 }
@@ -358,6 +365,7 @@ mod tests {
             Icon::Playlist,
             Icon::Sparkles,
             Icon::Info,
+            Icon::Cast,
         ];
         for icon in all {
             let loaded = Assets.load(icon.path()).unwrap();

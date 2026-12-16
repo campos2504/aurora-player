@@ -26,6 +26,7 @@ impl Aurora {
         let idx = self.now.as_ref().map(|n| n.track);
         let fav = idx.is_some_and(|i| self.is_favorite(i));
         let volume = if self.st.muted { 0.0 } else { self.st.volume };
+        let volume = self.cast_volume().unwrap_or(volume);
         let vol_icon = if volume == 0.0 {
             Icon::VolumeX
         } else if volume < 0.5 {
@@ -71,7 +72,10 @@ impl Aurora {
                             .text_size(px(12.0))
                             .text_color(theme.text_muted)
                             .child(track.as_ref().map_or("Aurora".to_string(), |t| t.display_artist().to_string())),
-                    ),
+                    )
+                    .when_some(self.cast_label(), |el, label| {
+                        el.child(div().truncate().text_size(px(11.0)).text_color(theme.accent).child(label))
+                    }),
             )
             .when_some(idx, |el, i| {
                 el.child(
@@ -218,6 +222,14 @@ impl Aurora {
                 ),
             )
             .child(
+                icon_button("btn-cast", Icon::Cast, 16.0, on(self.is_casting() || self.popover == Some(Popover::Cast)), theme)
+                    .tip("Transmitir")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.open_cast_menu();
+                        cx.notify()
+                    })),
+            )
+            .child(
                 icon_button(
                     "btn-eq",
                     Icon::Sliders,
@@ -285,7 +297,7 @@ impl Aurora {
                     )
                     .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
                         let dy = ev.delta.pixel_delta(px(20.0)).y / px(1.0);
-                        this.set_volume(this.st.volume + dy * 0.002);
+                        this.set_volume(this.cast_volume().unwrap_or(this.st.volume) + dy * 0.002);
                         cx.notify()
                     }))
                     .child(hslider(volume, 4.0, self.drag == Some(Drag::Volume), theme, &self.volume_slot)),
