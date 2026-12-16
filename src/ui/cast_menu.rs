@@ -333,7 +333,7 @@ impl Aurora {
                 theme,
             )
             .on_click(cx.listener(|this, _, _, cx| {
-                this.popover = None;
+                this.overlays.popover = None;
                 this.cast_disconnect(true, cx);
             })),
         );
@@ -349,7 +349,7 @@ impl Aurora {
             let name = device.name.clone();
             list = list.child(picker_row(("cast-dev", i), Icon::Cast, name, detail, state.is_some(), theme).on_click(
                 cx.listener(move |this, _, _, cx| {
-                    this.popover = None;
+                    this.overlays.popover = None;
                     this.cast_connect(device.clone(), cx);
                 }),
             ));
@@ -377,7 +377,7 @@ impl Aurora {
             list = list.child(separator(theme)).child(
                 danger_item("cast-stop", Icon::X, "Parar transmissão", theme).h(px(34.0)).on_click(cx.listener(
                     |this, _, _, cx| {
-                        this.popover = None;
+                        this.overlays.popover = None;
                         this.cast_disconnect(true, cx);
                     },
                 )),

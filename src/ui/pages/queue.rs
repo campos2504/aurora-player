@@ -16,7 +16,7 @@ use crate::ui::*;
 
 impl Aurora {
     pub(super) fn render_queue(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        self.selection.retain_below(self.playback.queue.items.len());
+        self.browse.selection.retain_below(self.playback.queue.items.len());
         let total: u64 = self.playback.queue.items.iter().filter_map(|&i| self.track(i)).map(|t| t.duration_ms).sum();
         let header = div()
             .flex()
@@ -36,7 +36,7 @@ impl Aurora {
                     .child(pill_button("q-current", Some(Icon::Disc), "Ir para a atual", false, theme).on_click(
                         cx.listener(|this, _, _, cx| {
                             if let Some(p) = this.playback.queue.pos {
-                                this.list_scroll.scroll_to_item(p, ScrollStrategy::Center);
+                                this.browse.list_scroll.scroll_to_item(p, ScrollStrategy::Center);
                             }
                             cx.notify()
                         }),
@@ -45,7 +45,7 @@ impl Aurora {
                         cx.listener(|this, _, _, cx| {
                             this.playback.queue.clear_upcoming();
                             this.queue_changed();
-                            this.selection.clear();
+                            this.browse.selection.clear();
                             this.mark_dirty();
                             cx.notify()
                         }),
@@ -66,7 +66,7 @@ impl Aurora {
                     range.map(|i| this.render_queue_row(i, cx)).collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(&self.list_scroll)
+            .track_scroll(&self.browse.list_scroll)
             .flex_1()
             .px(px(PAD - 12.0))
             .into_any_element()
@@ -84,7 +84,7 @@ impl Aurora {
         let past = self.playback.queue.pos.is_some_and(|p| i < p);
         let hover = theme.glass_hover;
         let last = self.playback.queue.items.len() - 1;
-        let selected = self.selection.contains(row);
+        let selected = self.browse.selection.contains(row);
         let accent = theme.accent;
         // Botões pequenos de cada linha (subir, descer, remover).
         let row_button = |id: &'static str, ic: Icon, enabled: bool| {

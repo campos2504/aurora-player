@@ -78,56 +78,57 @@ fn main() {
         cx.update_window(window.into(), |view, window, cx| {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
-                if app.playback.now.is_none() {
-                    let items: Vec<TrackIx> = app.store.library.ixs().collect();
-                    app.playback.queue.set(items, 0);
+                if app.playback_mut().now.is_none() {
+                    let items: Vec<TrackIx> = app.library().ixs().collect();
+                    app.playback_mut().queue.set(items, 0);
                     app.start_track(ix(0), std::time::Duration::from_secs(9), true, cx);
                     app.toggle_favorite(ix(2));
                 }
-                app.popover = None;
-                app.menu = None;
-                app.selection.clear();
+                app.overlays_mut().popover = None;
+                app.overlays_mut().menu = None;
+                app.browse_mut().selection.clear();
                 app.close_smart_editor(window, cx);
-                app.sort = (SortKey::Natural, true);
-                app.page = *page;
+                app.browse_mut().sort = (SortKey::Natural, true);
+                app.browse_mut().page = *page;
                 // Páginas que dependem de índices da biblioteca de demonstração.
-                let album = |title: &str| app.store.library.albums.iter().position(|a| a.title == title);
+                let album = |title: &str| app.library().albums.iter().position(|a| a.title == title);
                 match *name {
                     "18-folder" => {
-                        if let Some(i) = app.store.library.folders.iter().position(|f| f.name == "Aurora Boreal") {
-                            app.page = Page::Folder(i);
+                        if let Some(i) = app.library().folders.iter().position(|f| f.name == "Aurora Boreal") {
+                            app.browse_mut().page = Page::Folder(i);
                         }
                     }
-                    "19-ratings" => app.sort = (SortKey::Rating, false),
+                    "19-ratings" => app.browse_mut().sort = (SortKey::Rating, false),
                     "21-album-discs" => {
                         if let Some(i) = album("Ao Vivo") {
-                            app.page = Page::Album(i);
+                            app.browse_mut().page = Page::Album(i);
                         }
                     }
                     "22-compilation" => {
                         if let Some(i) = album("Verão 2000") {
-                            app.page = Page::Album(i);
+                            app.browse_mut().page = Page::Album(i);
                         }
                     }
                     _ => {}
                 }
                 app.invalidate_rows();
                 // Espectro e cores fictícios para a foto.
-                for (i, b) in app.spectrum.bars.iter_mut().enumerate() {
-                    let x = i as f32 / 64.0;
-                    *b = (0.85 - x * 0.55) * (0.65 + 0.35 * (i as f32 * 0.9).sin().abs());
-                }
-                app.accent = app.target_accent;
-                app.last_lyric_line = Some(2);
+                let bars: Vec<f32> = (0..64)
+                    .map(|i| {
+                        let x = i as f32 / 64.0;
+                        (0.85 - x * 0.55) * (0.65 + 0.35 * (i as f32 * 0.9).sin().abs())
+                    })
+                    .collect();
+                app.freeze_visuals(&bars, Some(2));
                 if *name == "07-equalizer" {
                     app.apply_preset(EqPreset::from_name("Rock"));
-                    app.popover = Some(Popover::Equalizer);
+                    app.overlays_mut().popover = Some(Popover::Equalizer);
                 }
                 app.refresh_rows();
                 if *name == "08-menu"
-                    && let Some(&first) = app.rows.first()
+                    && let Some(&first) = app.browse_mut().rows.first()
                 {
-                    app.menu = Some(ContextMenu {
+                    app.overlays_mut().menu = Some(ContextMenu {
                         position: gpui::point(px(620.0), px(380.0)),
                         tracks: vec![first],
                         rows: vec![RowIx(0)],
@@ -137,7 +138,7 @@ fn main() {
                 }
                 if name.starts_with("09") || name.starts_with("10") || name.starts_with("11") {
                     app.refresh_rows();
-                    app.selection.set([1, 2, 4].map(RowIx));
+                    app.browse_mut().selection.set([1, 2, 4].map(RowIx));
                 }
                 if *name == "10-multi-menu" {
                     app.open_row_menu(RowIx(2), gpui::point(px(620.0), px(330.0)), cx);
@@ -212,9 +213,9 @@ fn main() {
         cx.update_window(window.into(), |view, window, cx| {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
-                app.tags.editor = None;
-                app.page = Page::Songs;
-                app.selection.clear();
+                app.dismiss_tag_editor();
+                app.browse_mut().page = Page::Songs;
+                app.browse_mut().selection.clear();
                 app.open_tag_editor(tracks.clone(), window, cx);
             });
         })
@@ -227,7 +228,7 @@ fn main() {
     }
 
     cx.update_window(window.into(), |view, _, cx| {
-        view.downcast::<Aurora>().unwrap().update(cx, |app, _| app.tags.editor = None);
+        view.downcast::<Aurora>().unwrap().update(cx, |app, _| app.dismiss_tag_editor());
     })
     .unwrap();
 
@@ -235,8 +236,8 @@ fn main() {
     cx.update_window(window.into(), |view, window, cx| {
         let entity = view.downcast::<Aurora>().unwrap();
         entity.update(cx, |app, cx| {
-            app.page = Page::Songs;
-            app.selection.clear();
+            app.browse_mut().page = Page::Songs;
+            app.browse_mut().selection.clear();
             app.open_smart_editor(None, window, cx);
         });
     })
@@ -293,15 +294,15 @@ fn shot(
 ) {
     cx.update_window(window, |view, window, cx| {
         view.downcast::<Aurora>().unwrap().update(cx, |app, cx| {
-            app.popover = None;
-            app.menu = None;
-            app.modal = None;
-            app.smart.confirm_delete = None;
+            app.overlays_mut().popover = None;
+            app.overlays_mut().menu = None;
+            app.overlays_mut().modal = None;
+            app.set_smart_delete_confirmation(None);
             app.close_smart_editor(window, cx);
-            app.selection.clear();
-            app.sort = (SortKey::Natural, true);
+            app.browse_mut().selection.clear();
+            app.browse_mut().sort = (SortKey::Natural, true);
             setup(app, window, cx);
-            app.toast = None;
+            app.overlays_mut().toast = None;
             app.invalidate_rows();
             app.refresh_rows();
             cx.notify();
@@ -322,13 +323,13 @@ fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: 
         ("33-popover-output", Popover::Output),
     ] {
         shot(cx, window, dir, name, |app, _, _| {
-            app.page = Page::Songs;
-            app.popover = Some(popover);
+            app.browse_mut().page = Page::Songs;
+            app.overlays_mut().popover = Some(popover);
         });
     }
     shot(cx, window, dir, "34-sleep-badge", |app, _, _| {
-        app.page = Page::Songs;
-        app.playback.sleep = Some(SleepTimer::EndOfTrack);
+        app.browse_mut().page = Page::Songs;
+        app.playback_mut().sleep = Some(SleepTimer::EndOfTrack);
     });
     for (name, page) in [
         ("35-artists", Page::Artists),
@@ -341,55 +342,55 @@ fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: 
         ("42-smart-empty", Page::Smart(1)),
     ] {
         shot(cx, window, dir, name, |app, _, _| {
-            app.playback.sleep = None;
-            app.page = page;
+            app.playback_mut().sleep = None;
+            app.browse_mut().page = page;
         });
     }
     shot(cx, window, dir, "43-playlist", |app, _, cx| {
         app.create_playlist("Estrada".into(), ixs(&[3, 1, 4, 5]), cx);
-        app.page = Page::Playlist(0);
+        app.browse_mut().page = Page::Playlist(0);
     });
     shot(cx, window, dir, "44-playlist-menu", |app, _, cx| {
-        app.page = Page::Playlist(0);
+        app.browse_mut().page = Page::Playlist(0);
         app.refresh_rows();
         app.open_row_menu(RowIx(1), point(px(620.0), px(420.0)), cx);
     });
     shot(cx, window, dir, "45-queue-menu", |app, _, cx| {
-        app.page = Page::Queue;
+        app.browse_mut().page = Page::Queue;
         app.refresh_rows();
         app.open_row_menu(RowIx(2), point(px(620.0), px(300.0)), cx);
     });
     shot(cx, window, dir, "46-menu-playlists", |app, _, cx| {
-        app.page = Page::Songs;
+        app.browse_mut().page = Page::Songs;
         app.refresh_rows();
         app.open_row_menu(RowIx(0), point(px(620.0), px(300.0)), cx);
-        if let Some(m) = &mut app.menu {
+        if let Some(m) = &mut app.overlays_mut().menu {
             m.show_playlists = true;
         }
     });
     shot(cx, window, dir, "47-modal-new", |app, window, cx| {
-        app.page = Page::Songs;
+        app.browse_mut().page = Page::Songs;
         app.open_modal(ModalKind::NewPlaylist { tracks: ixs(&[0, 1]) }, window, cx);
     });
     shot(cx, window, dir, "48-modal-delete", |app, window, cx| {
-        app.page = Page::Playlist(0);
+        app.browse_mut().page = Page::Playlist(0);
         app.open_modal(ModalKind::DeletePlaylist(0), window, cx);
     });
     shot(cx, window, dir, "49-smart-confirm", |app, _, _| {
-        app.page = Page::Smart(0);
-        app.smart.confirm_delete = Some(0);
+        app.browse_mut().page = Page::Smart(0);
+        app.set_smart_delete_confirmation(Some(0));
     });
     shot(cx, window, dir, "50-search", |app, _, _| {
-        app.page = Page::Songs;
-        app.search.text = "gl".into();
+        app.browse_mut().page = Page::Songs;
+        app.browse_mut().search.text = "gl".into();
     });
     shot(cx, window, dir, "51-search-albums", |app, _, _| {
-        app.page = Page::Albums;
-        app.search.text = "o".into();
+        app.browse_mut().page = Page::Albums;
+        app.browse_mut().search.text = "o".into();
     });
     shot(cx, window, dir, "52-settings", |app, _, _| {
-        app.search.text.clear();
-        app.page = Page::Settings;
+        app.browse_mut().search.text.clear();
+        app.browse_mut().page = Page::Settings;
     });
     // Rola os ajustes até o fim, uma tela por vez.
     for i in 0..6 {
@@ -420,8 +421,12 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
         while !read(cx, f) {
             if start.elapsed() > Duration::from_secs(30) {
                 read(cx, &|app| {
-                    let albums: Vec<_> = app.store.library.tracks.iter().map(|t| (&t.album, &t.album_artist)).collect();
-                    eprintln!("editor aberto: {} · aviso: {:?} · {albums:?}", app.tags.editor.is_some(), app.toast);
+                    let albums: Vec<_> = app.library().tracks.iter().map(|t| (&t.album, &t.album_artist)).collect();
+                    eprintln!(
+                        "editor aberto: {} · aviso: {:?} · {albums:?}",
+                        app.tag_editor_open(),
+                        app.overlays().toast
+                    );
                     true
                 });
                 panic!("tempo esgotado: {what}");
@@ -450,7 +455,7 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     cx.update_window(window, |view, window, cx| {
         view.downcast::<Aurora>().unwrap().update(cx, |app, cx| {
             app.close_smart_editor(window, cx);
-            app.page = Page::Songs;
+            app.browse_mut().page = Page::Songs;
             app.open_tag_editor(ixs(&[0, 1, 2, 3]), window, cx);
         })
     })
@@ -459,13 +464,13 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     let _ = cx.capture_screenshot(window);
     keys(cx, "end space d e l u x e tab l u n a enter");
     let edited = |app: &Aurora| {
-        app.store.library.tracks.iter().filter(|t| t.album == "Neon Horizons deluxe" && t.album_artist == "luna").count()
+        app.library().tracks.iter().filter(|t| t.album == "Neon Horizons deluxe" && t.album_artist == "luna").count()
     };
     // A faixa atual (pausada) fica para depois: o decodificador está com o arquivo aberto.
     wait(cx, "3 arquivos gravados, a faixa atual adiada", &|app| {
-        app.tags.editor.is_none()
+        !app.tag_editor_open()
             && edited(app) == 3
-            && app.toast.as_ref().is_some_and(|(m, _)| m.contains("quando a faixa mudar"))
+            && app.overlays().toast.as_ref().is_some_and(|(m, _)| m.contains("quando a faixa mudar"))
     });
     cx.run_until_parked();
     let image = cx.capture_screenshot(window).unwrap();
@@ -475,7 +480,8 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     wait(cx, "faixa adiada gravada depois da troca", &|app| edited(app) == 4);
 
     let music = read_folder(cx, window);
-    let any = |app: &Aurora, title: &str| app.store.library.tracks.iter().find(|t| t.title == title).map(|t| t.path.clone());
+    let any =
+        |app: &Aurora, title: &str| app.library().tracks.iter().find(|t| t.title == title).map(|t| t.path.clone());
     // Arquivo novo na pasta: entra sozinho.
     let src = cx
         .update_window(window, |view, _, cx| any(view.downcast::<Aurora>().unwrap().read(cx), "Glass City"))
@@ -483,30 +489,31 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
         .expect("faixa Glass City");
     let extra = music.join("extra.mp3");
     std::fs::copy(&src, &extra).unwrap();
-    wait(cx, "arquivo novo detectado", &|app| app.store.library.by_path.contains_key(&extra));
+    wait(cx, "arquivo novo detectado", &|app| app.library().by_path.contains_key(&extra));
 
     // Renomeado: favoritos acompanham.
     cx.update_window(window, |view, _, cx| {
         view.downcast::<Aurora>().unwrap().update(cx, |app, _| {
-            app.st.favorites.insert(src.clone());
+            app.state_mut().favorites.insert(src.clone());
         })
     })
     .unwrap();
     let renamed = src.with_file_name("Glass City (renomeada).mp3");
     std::fs::rename(&src, &renamed).unwrap();
     wait(cx, "renomeação detectada e favorito migrado", &|app| {
-        app.store.library.by_path.contains_key(&renamed)
-            && !app.store.library.by_path.contains_key(&src)
-            && app.st.favorites.contains(&renamed)
+        app.library().by_path.contains_key(&renamed)
+            && !app.library().by_path.contains_key(&src)
+            && app.state().favorites.contains(&renamed)
     });
 
     // Apagado: sai da biblioteca.
     std::fs::remove_file(&extra).unwrap();
-    wait(cx, "remoção detectada", &|app| !app.store.library.by_path.contains_key(&extra));
+    wait(cx, "remoção detectada", &|app| !app.library().by_path.contains_key(&extra));
     std::fs::rename(&renamed, &src).unwrap();
-    wait(cx, "nome original de volta", &|app| app.store.library.by_path.contains_key(&src));
+    wait(cx, "nome original de volta", &|app| app.library().by_path.contains_key(&src));
 }
 
 fn read_folder(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle) -> PathBuf {
-    cx.update_window(window, |view, _, cx| view.downcast::<Aurora>().unwrap().read(cx).st.folders[0].clone()).unwrap()
+    cx.update_window(window, |view, _, cx| view.downcast::<Aurora>().unwrap().read(cx).state().folders[0].clone())
+        .unwrap()
 }

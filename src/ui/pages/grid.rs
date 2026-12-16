@@ -12,18 +12,18 @@ use crate::ui::*;
 
 impl Aurora {
     pub(super) fn render_grid(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let (title, kicker) = (self.page.title(), self.page.kicker());
-        let count = match self.page {
-            Page::Albums => plural(self.grid.len(), "álbum", "álbuns"),
-            Page::Artists => plural(self.grid.len(), "artista", "artistas"),
-            _ => plural(self.grid.len(), "gênero", "gêneros"),
+        let (title, kicker) = (self.browse.page.title(), self.browse.page.kicker());
+        let count = match self.browse.page {
+            Page::Albums => plural(self.browse.grid.len(), "álbum", "álbuns"),
+            Page::Artists => plural(self.browse.grid.len(), "artista", "artistas"),
+            _ => plural(self.browse.grid.len(), "gênero", "gêneros"),
         };
         let width = window.viewport_size().width / px(1.0) - SIDEBAR_W - PAD * 2.0;
         let gap = 22.0;
         let min_card = 170.0;
         let cols = (((width + gap) / (min_card + gap)).floor() as usize).max(2);
         let card = ((width - gap * (cols as f32 - 1.0)) / cols as f32).floor();
-        let n_rows = self.grid.len().div_ceil(cols);
+        let n_rows = self.browse.grid.len().div_ceil(cols);
 
         let header = div()
             .px(px(PAD))
@@ -33,7 +33,7 @@ impl Aurora {
             .child(page_title(title, 40.0))
             .child(page_subtitle(count, theme));
 
-        let body: AnyElement = if self.grid.is_empty() {
+        let body: AnyElement = if self.browse.grid.is_empty() {
             self.render_empty(theme, cx)
         } else {
             uniform_list(
@@ -43,7 +43,7 @@ impl Aurora {
                     range.map(|r| this.render_grid_row(r, cols, card, gap, cx)).collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(&self.list_scroll)
+            .track_scroll(&self.browse.list_scroll)
             .flex_1()
             .px(px(PAD))
             .into_any_element()
@@ -54,10 +54,10 @@ impl Aurora {
     fn render_grid_row(&mut self, r: usize, cols: usize, card: f32, gap: f32, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
         let start = r * cols;
-        let end = (start + cols).min(self.grid.len());
-        let page = self.page;
+        let end = (start + cols).min(self.browse.grid.len());
+        let page = self.browse.page;
         let mut row = div().flex().gap(px(gap)).h(px(card + 70.0));
-        for &item in &self.grid[start..end] {
+        for &item in &self.browse.grid[start..end] {
             let (title, subtitle, cov, round, target, tracks) = match page {
                 Page::Albums => {
                     let a = &self.store.library.albums[item];

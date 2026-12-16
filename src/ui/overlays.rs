@@ -22,7 +22,7 @@ const SPEEDS: &[f32] = &[0.5, 0.75, 0.9, 1.0, 1.1, 1.25, 1.5, 1.75, 2.0];
 impl Aurora {
     pub fn render_overlays(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let mut layers = Vec::new();
-        if let Some(p) = self.popover {
+        if let Some(p) = self.overlays.popover {
             layers.push(self.backdrop("popover-backdrop", false, cx));
             layers.push(match p {
                 Popover::Equalizer => self.render_equalizer(theme, cx),
@@ -32,11 +32,11 @@ impl Aurora {
                 Popover::Output => self.render_output_menu(theme, cx),
             });
         }
-        if self.menu.is_some() {
+        if self.overlays.menu.is_some() {
             layers.push(self.backdrop("menu-backdrop", false, cx));
             layers.push(self.render_menu(theme, cx));
         }
-        if self.modal.is_some() {
+        if self.overlays.modal.is_some() {
             layers.push(self.backdrop("modal-backdrop", true, cx));
             layers.push(self.render_modal(theme, window, cx));
         }
@@ -44,10 +44,10 @@ impl Aurora {
             layers.push(self.render_tag_editor(theme, window, cx));
         }
         layers.extend(self.render_smart_layers(theme, window, cx));
-        if self.selection.len() > 1 && self.list_len().is_some() {
+        if self.browse.selection.len() > 1 && self.list_len().is_some() {
             layers.push(self.render_selection_pill(theme, cx));
         }
-        if let Some((msg, at)) = &self.toast {
+        if let Some((msg, at)) = &self.overlays.toast {
             let age = at.elapsed().as_secs_f32();
             let opacity = if age > 3.5 { ((4.0 - age) / 0.5).clamp(0.0, 1.0) } else { (age / 0.15).min(1.0) };
             layers.push(
@@ -100,14 +100,14 @@ impl Aurora {
             .text_size(px(12.0))
             .font_weight(FontWeight::SEMIBOLD)
             .child(div().size(px(8.0)).rounded_full().bg(theme.accent))
-            .child(format!("{} selecionadas", self.selection.len()))
+            .child(format!("{} selecionadas", self.browse.selection.len()))
             .child(
                 TipExt::tip(
                     super::widgets::icon_button("sel-clear", Icon::X, 12.0, theme.text_muted, theme).size(px(24.0)),
                     "Limpar seleção",
                 )
                 .on_click(cx.listener(|this, _, _, cx| {
-                    this.selection.clear();
+                    this.browse.selection.clear();
                     cx.notify()
                 })),
             )
@@ -120,9 +120,9 @@ impl Aurora {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    this.menu = None;
-                    this.popover = None;
-                    if this.modal.take().is_some() {
+                    this.overlays.menu = None;
+                    this.overlays.popover = None;
+                    if this.overlays.modal.take().is_some() {
                         window.focus(&this.focus, cx);
                     }
                     cx.notify()
@@ -131,8 +131,8 @@ impl Aurora {
             .on_mouse_down(
                 MouseButton::Right,
                 cx.listener(|this, _, _, cx| {
-                    this.menu = None;
-                    this.popover = None;
+                    this.overlays.menu = None;
+                    this.overlays.popover = None;
                     cx.notify()
                 }),
             )
@@ -320,7 +320,7 @@ impl Aurora {
                 menu_item(SharedString::from(format!("speed-{s}")), None, format!("{s:.2}×"), active, theme).on_click(
                     cx.listener(move |this, _, _, cx| {
                         this.set_speed(s);
-                        this.popover = None;
+                        this.overlays.popover = None;
                         cx.notify()
                     }),
                 ),
@@ -358,7 +358,7 @@ impl Aurora {
                             SleepTimer::At(_) => format!("A reprodução pausa em {mins} minutos"),
                         });
                     }
-                    this.popover = None;
+                    this.overlays.popover = None;
                     cx.notify()
                 }),
             ));
@@ -371,7 +371,7 @@ impl Aurora {
     // ───────────────────────────── diálogos ─────────────────────────────
 
     fn render_modal(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        let Some(modal) = &self.modal else { return div().into_any_element() };
+        let Some(modal) = &self.overlays.modal else { return div().into_any_element() };
         let (title, confirm, danger) = match &modal.kind {
             ModalKind::NewPlaylist { tracks } if !tracks.is_empty() => (
                 format!("Nova playlist com {}", super::widgets::plural(tracks.len(), "faixa", "faixas")),
@@ -412,7 +412,7 @@ impl Aurora {
                         .gap(px(10.0))
                         .child(pill_button("modal-cancel", None, "Cancelar", false, theme).on_click(cx.listener(
                             |this, _, window, cx| {
-                                this.modal = None;
+                                this.overlays.modal = None;
                                 window.focus(&this.focus, cx);
                                 cx.notify()
                             },
@@ -437,7 +437,7 @@ impl Aurora {
             TextInputEvent::Changed => {}
             TextInputEvent::Confirm => self.confirm_modal(window, cx),
             TextInputEvent::Cancel => {
-                self.modal = None;
+                self.overlays.modal = None;
                 window.focus(&self.focus, cx);
                 cx.notify()
             }
@@ -445,7 +445,7 @@ impl Aurora {
     }
 
     fn confirm_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(modal) = self.modal.take() else { return };
+        let Some(modal) = self.overlays.modal.take() else { return };
         window.focus(&self.focus, cx);
         let text = modal.input.read(cx).text().to_string();
         match modal.kind {

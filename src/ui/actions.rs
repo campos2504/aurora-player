@@ -44,15 +44,16 @@ impl Aurora {
     /// Navegação, biblioteca, seleção e janela.
     pub(super) fn with_app_actions(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         root.on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-            window.focus(&this.search.input.focus_handle(cx), cx);
-            this.search.input.update(cx, |input, cx| input.select_all(window, cx));
-            if !this.page.is_searchable() {
+            window.focus(&this.browse.search.input.focus_handle(cx), cx);
+            this.browse.search.input.update(cx, |input, cx| input.select_all(window, cx));
+            if !this.browse.page.is_searchable() {
                 this.navigate(Page::Songs, cx);
             }
             cx.notify()
         }))
         .on_action(cx.listener(|this, _: &ToggleEqualizer, _, cx| {
-            this.popover = if this.popover == Some(Popover::Equalizer) { None } else { Some(Popover::Equalizer) };
+            this.overlays.popover =
+                if this.overlays.popover == Some(Popover::Equalizer) { None } else { Some(Popover::Equalizer) };
             cx.notify()
         }))
         .on_action(cx.listener(|this, _: &ShowNowPlaying, _, cx| this.navigate(Page::NowPlaying, cx)))
@@ -71,10 +72,14 @@ impl Aurora {
             cx.listener(|this, _: &super::tag_editor::EditTags, window, cx| this.edit_selection_tags(window, cx)),
         )
         .on_action(cx.listener(|this, _: &Back, window, cx| {
-            if this.menu.is_some() || this.popover.is_some() || this.modal.is_some() || this.tags.editor.is_some() {
-                this.menu = None;
-                this.popover = None;
-                this.modal = None;
+            if this.overlays.menu.is_some()
+                || this.overlays.popover.is_some()
+                || this.overlays.modal.is_some()
+                || this.tags.editor.is_some()
+            {
+                this.overlays.menu = None;
+                this.overlays.popover = None;
+                this.overlays.modal = None;
                 this.tags.editor = None;
                 cx.notify();
             } else if this.smart.editor.is_some() || this.smart.confirm_delete.is_some() {

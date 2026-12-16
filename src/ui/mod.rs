@@ -1,6 +1,7 @@
 //! Interface: um único `Entity<Aurora>` guarda o estado do player e desenha tudo.
 
 mod actions;
+mod browse;
 mod cast_menu;
 mod context_menu;
 mod dnd;
@@ -41,7 +42,7 @@ use gpui::{
 use crate::audio::{AudioEngine, EngineEvent};
 use crate::dsp::{EQ_BANDS, Spectrum};
 use crate::equalizer::{EqPreset, Equalizer};
-use crate::library::{self, Library, Track, TrackIx, TrackRemap, fold};
+use crate::library::{self, Library, Track, TrackIx, TrackRemap};
 use crate::library_store::{AnalysisJob, LibraryStore};
 use crate::loudness;
 use crate::lyrics::{self, Lyrics};
@@ -50,6 +51,7 @@ pub use crate::playback::{NowPlaying, SleepTimer, Transition};
 use crate::playback::{Playback, PlaybackConfig, PlaybackEvent, TrackEnd};
 use crate::queue::Queue;
 use crate::state::{self, PersistedState, Playlist};
+pub use browse::{Browse, RowSource, Search, SortKey};
 pub use dnd::{DragPreview, DragSource, DraggedTracks};
 use input::{InputStyle, TextInput, key};
 pub use page::{Page, PageKind};
@@ -136,18 +138,6 @@ pub fn bind_keys(cx: &mut App) {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub enum SortKey {
-    Natural,
-    Title,
-    Artist,
-    Album,
-    Duration,
-    Plays,
-    Added,
-    Rating,
-}
-
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Drag {
     Seek,
     Volume,
@@ -187,15 +177,18 @@ pub enum ModalKind {
     DeletePlaylist(usize),
 }
 
-pub struct Modal {
-    pub kind: ModalKind,
-    pub input: Entity<TextInput>,
-    _sub: Subscription,
+/// Camadas sobrepostas abertas (no máximo uma de cada).
+#[derive(Default)]
+pub struct Overlays {
+    pub menu: Option<ContextMenu>,
+    pub modal: Option<Modal>,
+    pub popover: Option<Popover>,
+    /// Aviso flutuante e quando apareceu.
+    pub toast: Option<(String, Instant)>,
 }
 
-/// Campo de busca. O texto confirmado fica espelhado em `text` para filtrar sem `cx`.
-pub struct Search {
-    pub text: String,
+pub struct Modal {
+    pub kind: ModalKind,
     pub input: Entity<TextInput>,
     _sub: Subscription,
 }
@@ -204,58 +197,46 @@ pub struct Search {
 pub type DragPayload = (Arc<[RowIx]>, Arc<[TrackIx]>);
 
 pub struct Aurora {
-    pub focus: FocusHandle,
+    focus: FocusHandle,
     /// Biblioteca, varredura, medição de loudness e gravação do cache.
-    pub store: LibraryStore,
-    pub st: PersistedState,
+    store: LibraryStore,
+    st: PersistedState,
     /// Fila, faixa atual, transições, timer de sono e o motor de áudio.
-    pub playback: Playback,
-    pub eq: Equalizer,
-    pub spectrum: Spectrum,
-    pub lyrics: Option<(PathBuf, Lyrics)>,
-    pub lyrics_scroll: UniformListScrollHandle,
-    pub last_lyric_line: Option<usize>,
-    pub online: online::OnlineState,
+    playback: Playback,
+    eq: Equalizer,
+    spectrum: Spectrum,
+    lyrics: Option<(PathBuf, Lyrics)>,
+    lyrics_scroll: UniformListScrollHandle,
+    last_lyric_line: Option<usize>,
+    online: online::OnlineState,
     media: Option<SystemMedia>,
     media_synced: Instant,
 
-    pub page: Page,
-    pub history: Vec<Page>,
-    pub search: Search,
-    pub sort: (SortKey, bool),
-    pub rows: Vec<TrackIx>,
-    pub grid: Vec<usize>,
-    rows_key: Option<(Page, String, SortKey, bool, usize)>,
-    rows_view: Option<(Page, String, SortKey, bool)>,
-    pub list_scroll: UniformListScrollHandle,
-    pub selection: Selection,
+    /// Página, histórico, busca, ordem, linhas e seleção.
+    browse: Browse,
 
-    pub drag: Option<Drag>,
-    pub seek_preview: Option<f32>,
-    pub seek_slot: BoundsSlot,
-    pub volume_slot: BoundsSlot,
-    pub eq_slots: Vec<BoundsSlot>,
-    pub preamp_slot: BoundsSlot,
-    pub hover_bar: bool,
+    drag: Option<Drag>,
+    seek_preview: Option<f32>,
+    seek_slot: BoundsSlot,
+    volume_slot: BoundsSlot,
+    eq_slots: Vec<BoundsSlot>,
+    preamp_slot: BoundsSlot,
+    hover_bar: bool,
 
-    pub menu: Option<ContextMenu>,
-    pub modal: Option<Modal>,
-    pub popover: Option<Popover>,
-    pub toast: Option<(String, Instant)>,
-    pub cast: crate::cast::CastState,
-    pub tags: tag_editor::TagState,
-    pub watch: watch::WatchState,
-    pub smart: smart_ui::SmartUi,
-    pub audio_out: output_menu::OutputUi,
-    pub scrobble: scrobble_settings::ScrobbleState,
+    /// Menu de contexto, diálogo, popover e aviso.
+    overlays: Overlays,
+    cast: crate::cast::CastState,
+    tags: tag_editor::TagState,
+    watch: watch::WatchState,
+    smart: smart_ui::SmartUi,
+    audio_out: output_menu::OutputUi,
+    scrobble: scrobble_settings::ScrobbleState,
 
-    pub accent: Hsla,
-    pub target_accent: Hsla,
+    accent: Hsla,
+    target_accent: Hsla,
     window_title: String,
     /// Última geração de miniaturas vista (redesenha quando novas capas ficam prontas).
     thumbs_seen: u64,
-    /// Linhas e faixas selecionadas, calculadas uma vez por quadro para o arrasto.
-    pub drag_payload: Option<DragPayload>,
     dirty: bool,
     last_save: Instant,
     _tick: Task<()>,
@@ -307,16 +288,7 @@ impl Aurora {
             online: online::OnlineState::load(),
             media: None,
             media_synced: Instant::now(),
-            page: Page::Songs,
-            history: Vec::new(),
-            search,
-            sort: (SortKey::Natural, true),
-            rows: Vec::new(),
-            grid: Vec::new(),
-            rows_key: None,
-            rows_view: None,
-            list_scroll: UniformListScrollHandle::new(),
-            selection: Selection::default(),
+            browse: Browse::new(search),
             drag: None,
             seek_preview: None,
             seek_slot: Default::default(),
@@ -324,10 +296,7 @@ impl Aurora {
             eq_slots: (0..EQ_BANDS).map(|_| BoundsSlot::default()).collect(),
             preamp_slot: Default::default(),
             hover_bar: false,
-            menu: None,
-            modal: None,
-            popover: None,
-            toast: None,
+            overlays: Overlays::default(),
             cast: Default::default(),
             tags: Default::default(),
             watch: Default::default(),
@@ -338,7 +307,6 @@ impl Aurora {
             target_accent: accent,
             window_title: String::new(),
             thumbs_seen: 0,
-            drag_payload: None,
             dirty: false,
             last_save: Instant::now(),
             st,
@@ -394,6 +362,66 @@ impl Aurora {
         .detach();
     }
 
+    // ───────────────────────── acesso para testes e ferramentas ─────────────────────────
+
+    pub fn library(&self) -> &Library {
+        &self.store.library
+    }
+
+    pub fn state(&self) -> &PersistedState {
+        &self.st
+    }
+
+    pub fn state_mut(&mut self) -> &mut PersistedState {
+        &mut self.st
+    }
+
+    pub fn browse(&self) -> &Browse {
+        &self.browse
+    }
+
+    pub fn browse_mut(&mut self) -> &mut Browse {
+        &mut self.browse
+    }
+
+    pub fn overlays(&self) -> &Overlays {
+        &self.overlays
+    }
+
+    pub fn overlays_mut(&mut self) -> &mut Overlays {
+        &mut self.overlays
+    }
+
+    pub fn playback(&self) -> &Playback {
+        &self.playback
+    }
+
+    pub fn playback_mut(&mut self) -> &mut Playback {
+        &mut self.playback
+    }
+
+    pub fn tag_editor_open(&self) -> bool {
+        self.tags.editor.is_some()
+    }
+
+    /// Fecha o editor de tags sem devolver o foco (para quem não tem uma janela à mão).
+    pub fn dismiss_tag_editor(&mut self) {
+        self.tags.editor = None;
+    }
+
+    pub fn set_smart_delete_confirmation(&mut self, playlist: Option<usize>) {
+        self.smart.confirm_delete = playlist;
+    }
+
+    /// Congela o que anima (espectro, transição da cor, linha da letra) para capturas de tela.
+    pub fn freeze_visuals(&mut self, bars: &[f32], lyric_line: Option<usize>) {
+        for (b, v) in self.spectrum.bars.iter_mut().zip(bars) {
+            *b = *v;
+        }
+        self.accent = self.target_accent;
+        self.last_lyric_line = lyric_line;
+    }
+
     pub fn theme(&self) -> Theme {
         Theme::new(self.accent)
     }
@@ -429,7 +457,7 @@ impl Aurora {
     }
 
     pub fn notify_toast(&mut self, msg: impl Into<String>) {
-        self.toast = Some((msg.into(), Instant::now()));
+        self.overlays.toast = Some((msg.into(), Instant::now()));
     }
 
     fn persist(&mut self) {
@@ -458,15 +486,15 @@ impl Aurora {
     // ───────────────────────────── navegação ─────────────────────────────
 
     pub fn navigate(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page != page {
-            self.history.push(self.page);
-            if self.history.len() > 50 {
-                self.history.remove(0);
+        if self.browse.page != page {
+            self.browse.history.push(self.browse.page);
+            if self.browse.history.len() > 50 {
+                self.browse.history.remove(0);
             }
-            self.page = page;
-            self.list_scroll = UniformListScrollHandle::new();
-            self.selection.clear();
-            self.menu = None;
+            self.browse.page = page;
+            self.browse.list_scroll = UniformListScrollHandle::new();
+            self.browse.selection.clear();
+            self.overlays.menu = None;
             if let Page::Album(a) = page {
                 self.queue_album_cover(a, cx);
             }
@@ -479,89 +507,61 @@ impl Aurora {
     }
 
     pub fn go_back(&mut self, cx: &mut Context<Self>) {
-        if let Some(prev) = self.history.pop() {
-            self.page = prev;
-            self.list_scroll = UniformListScrollHandle::new();
-            self.selection.clear();
-            self.menu = None;
+        if let Some(prev) = self.browse.history.pop() {
+            self.browse.page = prev;
+            self.browse.list_scroll = UniformListScrollHandle::new();
+            self.browse.selection.clear();
+            self.overlays.menu = None;
             cx.notify();
         }
     }
 
     pub fn refresh_rows(&mut self) {
+        let b = &self.browse;
         let key = (
-            self.page,
-            self.search.text.clone(),
-            self.sort.0,
-            self.sort.1,
+            b.page,
+            b.search.text.clone(),
+            b.sort.0,
+            b.sort.1,
             self.store.library.tracks.len()
                 ^ self.st.playlists.len() << 32
                 ^ self.st.favorites.len() << 48
                 ^ self.st.smart_playlists.len() << 40,
         );
-        if self.rows_key.as_ref() == Some(&key) {
+        if b.rows_key.as_ref() == Some(&key) {
             return;
         }
-        let query = fold(self.search.text.trim());
-        let terms: Vec<&str> = query.split_whitespace().collect();
-        let lib = &self.store.library;
-        let mut rows: Vec<TrackIx> = self.page_rows(self.page);
-        if !terms.is_empty() {
-            rows.retain(|&i| terms.iter().all(|term| lib.tracks[i].search_key.contains(term)));
-        }
-        self.sort_rows(&mut rows);
+        let src = self.row_source();
+        let rows = src.rows(b.page, &b.search.text, b.sort);
+        let grid = src.grid(b.page, &b.search.text);
+        let b = &mut self.browse;
         // Mesma página, busca e ordem: a seleção acompanha as faixas; senão, é descartada.
-        let view = (self.page, self.search.text.clone(), self.sort.0, self.sort.1);
-        if self.rows_view.as_ref() != Some(&view) {
-            if self.page != Page::Queue {
-                self.selection.clear();
+        let view = (b.page, b.search.text.clone(), b.sort.0, b.sort.1);
+        if b.rows_view.as_ref() != Some(&view) {
+            if b.page != Page::Queue {
+                b.selection.clear();
             }
-            self.rows_view = Some(view);
-        } else if rows != self.rows {
-            self.selection.remap(&self.rows, &rows);
+            b.rows_view = Some(view);
+        } else if rows != b.rows {
+            b.selection.remap(&b.rows, &rows);
         }
-        self.rows = rows;
-        self.grid = self.grid_items(self.page, &terms);
-        self.rows_key = Some(key);
+        b.rows = rows;
+        b.grid = grid;
+        b.rows_key = Some(key);
     }
 
-    /// Ordena as linhas pela coluna escolhida (a ordem natural fica como está).
-    fn sort_rows(&self, rows: &mut [TrackIx]) {
-        let lib = &self.store.library;
-        let (key_sort, asc) = self.sort;
-        match key_sort {
-            SortKey::Natural => {}
-            SortKey::Plays => {
-                // Uma busca no mapa por faixa, não duas por comparação.
-                let plays = |i: TrackIx| self.st.play_counts.get(&lib.tracks[i].path).copied().unwrap_or(0);
-                rows.sort_by_cached_key(|&i| plays(i));
-                if !asc {
-                    rows.reverse();
-                }
-            }
-            _ => rows.sort_by(|&a, &b| {
-                let (ta, tb) = (&lib.tracks[a], &lib.tracks[b]);
-                let ord = match key_sort {
-                    SortKey::Title => ta.sort_title.cmp(&tb.sort_title),
-                    SortKey::Artist => ta.sort_artist.cmp(&tb.sort_artist),
-                    SortKey::Album => ta.sort_album.cmp(&tb.sort_album).then(ta.track_no.cmp(&tb.track_no)),
-                    SortKey::Duration => ta.duration_ms.cmp(&tb.duration_ms),
-                    SortKey::Added => ta.added.cmp(&tb.added),
-                    SortKey::Rating => self.rating_of_path(&ta.path).cmp(&self.rating_of_path(&tb.path)),
-                    SortKey::Plays | SortKey::Natural => std::cmp::Ordering::Equal,
-                };
-                if asc { ord } else { ord.reverse() }
-            }),
-        }
+    /// Biblioteca e listas do usuário para calcular as linhas das páginas.
+    pub fn row_source(&self) -> RowSource<'_> {
+        RowSource { lib: &self.store.library, st: &self.st, smart_seed: self.smart.seed }
     }
 
     pub fn invalidate_rows(&mut self) {
-        self.rows_key = None;
+        self.browse.rows_key = None;
     }
 
     pub fn set_sort(&mut self, key: SortKey, cx: &mut Context<Self>) {
-        self.sort = if self.sort.0 == key {
-            if self.sort.1 { (key, false) } else { (SortKey::Natural, true) }
+        self.browse.sort = if self.browse.sort.0 == key {
+            if self.browse.sort.1 { (key, false) } else { (SortKey::Natural, true) }
         } else {
             (key, true)
         };
@@ -644,7 +644,7 @@ impl Aurora {
             media.set_playback(Some(playing), start);
         }
         // Só "Recentes" depende da faixa atual; reordenar 50 mil linhas a cada troca de faixa travava a UI.
-        if self.page == Page::Recent {
+        if self.browse.page == Page::Recent {
             self.invalidate_rows();
         }
         self.mark_dirty();
@@ -704,7 +704,8 @@ impl Aurora {
             self.start_track(idx, Duration::ZERO, false, cx);
         } else {
             self.refresh_rows();
-            let rows = if self.rows.is_empty() { self.store.library.ixs().collect() } else { self.rows.clone() };
+            let rows =
+                if self.browse.rows.is_empty() { self.store.library.ixs().collect() } else { self.browse.rows.clone() };
             self.play_list(rows, 0, cx);
         }
         cx.notify();
@@ -855,8 +856,8 @@ impl Aurora {
         let len = self.store.library.tracks.len();
         let tracks: Vec<TrackIx> = tracks.into_iter().filter(|i| i.index() < len).collect();
         let n = tracks.len();
-        if self.page == Page::Queue {
-            self.selection.clear();
+        if self.browse.page == Page::Queue {
+            self.browse.selection.clear();
         }
         if next {
             for t in tracks.into_iter().rev() {
@@ -887,8 +888,8 @@ impl Aurora {
                 None => self.stop(cx),
             }
         }
-        if self.page == Page::Queue {
-            self.selection.clear();
+        if self.browse.page == Page::Queue {
+            self.browse.selection.clear();
         }
         self.mark_dirty();
     }
@@ -898,8 +899,8 @@ impl Aurora {
         let positions: Vec<usize> = rows.iter().map(|r| r.0).collect();
         let moved = self.playback.queue.move_items(&positions, to.0);
         self.queue_changed();
-        if self.page == Page::Queue {
-            self.selection.set(moved.into_iter().map(RowIx));
+        if self.browse.page == Page::Queue {
+            self.browse.selection.set(moved.into_iter().map(RowIx));
         }
         self.mark_dirty();
     }
@@ -908,64 +909,64 @@ impl Aurora {
 
     /// Quantidade de linhas da lista selecionável da página atual.
     pub fn list_len(&self) -> Option<usize> {
-        match self.page {
+        match self.browse.page {
             Page::Queue => Some(self.playback.queue.items.len()),
-            p if p.is_track_list() => Some(self.rows.len()),
+            p if p.is_track_list() => Some(self.browse.rows.len()),
             _ => None,
         }
     }
 
     /// Faixa exibida numa linha da lista atual.
     pub fn row_track(&self, row: RowIx) -> Option<TrackIx> {
-        match self.page {
+        match self.browse.page {
             Page::Queue => self.playback.queue.items.get(row.0).copied(),
-            _ => self.rows.get(row.0).copied(),
+            _ => self.browse.rows.get(row.0).copied(),
         }
     }
 
     /// Linhas e faixas selecionadas, na ordem de exibição.
     pub fn selected_rows_tracks(&self) -> (Vec<RowIx>, Vec<TrackIx>) {
-        self.selection.rows().into_iter().filter_map(|r| self.row_track(r).map(|t| (r, t))).unzip()
+        self.browse.selection.rows().into_iter().filter_map(|r| self.row_track(r).map(|t| (r, t))).unzip()
     }
 
     /// Clique numa linha: simples, ⌘/Ctrl (alterna) ou Shift (intervalo).
     pub fn click_row(&mut self, row: RowIx, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
         if modifiers.shift {
-            self.selection.extend_to(row);
+            self.browse.selection.extend_to(row);
         } else if modifiers.secondary(cx) {
-            self.selection.toggle(row);
+            self.browse.selection.toggle(row);
         } else {
-            self.selection.select_only(row);
+            self.browse.selection.select_only(row);
         }
         cx.notify();
     }
 
     /// Abre o menu de contexto para a seleção (ou só para a linha, se ela não estiver selecionada).
     pub fn open_row_menu(&mut self, row: RowIx, position: Point<Pixels>, cx: &mut Context<Self>) {
-        if !self.selection.contains(row) {
-            self.selection.select_only(row);
+        if !self.browse.selection.contains(row) {
+            self.browse.selection.select_only(row);
         }
         let (rows, tracks) = self.selected_rows_tracks();
-        let origin = match self.page {
+        let origin = match self.browse.page {
             Page::Playlist(playlist) => MenuOrigin::Playlist { playlist },
             Page::Queue => MenuOrigin::Queue,
             _ => MenuOrigin::Library,
         };
-        self.menu = Some(ContextMenu { position, tracks, rows, origin, show_playlists: false });
+        self.overlays.menu = Some(ContextMenu { position, tracks, rows, origin, show_playlists: false });
         cx.notify();
     }
 
     pub fn select_all(&mut self, cx: &mut Context<Self>) {
         if let Some(len) = self.list_len() {
-            self.selection.select_all(len);
+            self.browse.selection.select_all(len);
             cx.notify();
         }
     }
 
     pub fn step_selection(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
         let Some(len) = self.list_len() else { return };
-        if let Some(row) = self.selection.step(delta, extend, len) {
-            self.list_scroll.scroll_to_item(row.0, gpui::ScrollStrategy::Nearest);
+        if let Some(row) = self.browse.selection.step(delta, extend, len) {
+            self.browse.list_scroll.scroll_to_item(row.0, gpui::ScrollStrategy::Nearest);
             cx.notify();
         }
     }
@@ -973,7 +974,7 @@ impl Aurora {
     /// Enter: uma linha toca a lista a partir dela; várias viram a nova fila.
     pub fn play_selection(&mut self, cx: &mut Context<Self>) {
         let (rows, tracks) = self.selected_rows_tracks();
-        match (self.page, rows.as_slice()) {
+        match (self.browse.page, rows.as_slice()) {
             (_, []) => {}
             (Page::Queue, [row, ..]) => {
                 if let Some(i) = self.playback.queue.jump(row.0) {
@@ -981,7 +982,7 @@ impl Aurora {
                 }
             }
             (_, [row]) => {
-                let all = self.rows.clone();
+                let all = self.browse.rows.clone();
                 self.play_list(all, row.0, cx);
             }
             _ => self.play_list(tracks, 0, cx),
@@ -995,11 +996,11 @@ impl Aurora {
         if rows.is_empty() {
             return;
         }
-        match self.page {
+        match self.browse.page {
             Page::Queue => self.remove_queue_rows(&rows, cx),
             Page::Playlist(p) => {
                 self.remove_from_playlist_many(p, &tracks);
-                self.selection.clear();
+                self.browse.selection.clear();
             }
             _ => return,
         }
@@ -1106,8 +1107,8 @@ impl Aurora {
             let pl = self.st.playlists.remove(playlist);
             self.notify_toast(format!("Playlist “{}” excluída", pl.name));
             // Ajusta páginas que apontam para playlists com índice deslocado.
-            self.page = self.page.after_playlist_removed(playlist);
-            self.history = self.history.iter().map(|p| p.after_playlist_removed(playlist)).collect();
+            self.browse.page = self.browse.page.after_playlist_removed(playlist);
+            self.browse.history = self.browse.history.iter().map(|p| p.after_playlist_removed(playlist)).collect();
             self.invalidate_rows();
             self.mark_dirty();
             cx.notify();
@@ -1264,8 +1265,8 @@ impl Aurora {
     /// transição preparada, diálogo de nova playlist) e fecha o menu de contexto.
     fn remap_tracks(&mut self, map: &TrackRemap) {
         self.playback.remap_tracks(map);
-        self.menu = None;
-        if let Some(Modal { kind: ModalKind::NewPlaylist { tracks }, .. }) = &mut self.modal {
+        self.overlays.menu = None;
+        if let Some(Modal { kind: ModalKind::NewPlaylist { tracks }, .. }) = &mut self.overlays.modal {
             *tracks = tracks.iter().filter_map(|&i| map.get(i)).collect();
         }
     }
@@ -1282,10 +1283,10 @@ impl Aurora {
                 self.playback.queue.restore(restored, self.st.last_index);
             }
         }
-        self.selection.clear();
+        self.browse.selection.clear();
         // Páginas de álbum/artista/gênero: reencontra o mesmo item pelo nome na biblioteca nova.
-        self.page = self.page.remap(&remap);
-        self.history = self.history.iter().map(|p| p.remap(&remap)).collect();
+        self.browse.page = self.browse.page.remap(&remap);
+        self.browse.history = self.browse.history.iter().map(|p| p.remap(&remap)).collect();
         self.online_library_replaced(cx);
         self.invalidate_rows();
         self.start_analysis(cx);
@@ -1489,7 +1490,7 @@ impl Aurora {
     /// Espectro, capas novas, transição da cor de destaque e aviso que expira.
     fn tick_visuals(&mut self, playing: bool) -> bool {
         let mut changed = false;
-        if self.page == Page::NowPlaying || self.playback.output.is_loaded() {
+        if self.browse.page == Page::NowPlaying || self.playback.output.is_loaded() {
             self.spectrum.update(&self.playback.output.analyzer, playing);
         }
         let thumbs = crate::thumbs::generation();
@@ -1501,8 +1502,8 @@ impl Aurora {
             self.accent = lerp_hsla(self.accent, self.target_accent, 0.08);
             changed = true;
         }
-        if self.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) {
-            self.toast = None;
+        if self.overlays.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) {
+            self.overlays.toast = None;
             changed = true;
         }
         changed

@@ -17,7 +17,7 @@ const COVER_CACHE_ITEMS: usize = 320;
 impl Render for Aurora {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         self.refresh_rows();
-        self.drag_payload = if self.selection.is_empty() {
+        self.browse.drag_payload = if self.browse.selection.is_empty() {
             None
         } else {
             let (rows, tracks) = self.selected_rows_tracks();
@@ -49,7 +49,7 @@ impl Render for Aurora {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    if this.modal.is_none() && this.tags.editor.is_none() {
+                    if this.overlays.modal.is_none() && this.tags.editor.is_none() {
                         window.focus(&this.focus, cx);
                     }
                 }),
@@ -110,7 +110,7 @@ impl Aurora {
     }
 
     fn render_header(&mut self, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let can_back = !self.history.is_empty();
+        let can_back = !self.browse.history.is_empty();
         let windows = cfg!(target_os = "windows");
         let badge = |ic: Icon, color: Hsla, bg: Hsla| {
             div()
@@ -151,7 +151,7 @@ impl Aurora {
                         .cursor_pointer()
                         .child(format!("EQ · {}", self.eq.preset().name()))
                         .on_click(cx.listener(|this, _, _, cx| {
-                            this.popover = Some(Popover::Equalizer);
+                            this.overlays.popover = Some(Popover::Equalizer);
                             cx.notify()
                         })),
                 )
@@ -264,9 +264,9 @@ impl Aurora {
             window.focus(&input.focus_handle(cx), cx);
         }
         let sub = cx.subscribe_in(&input, window, Self::on_modal_event);
-        self.menu = None;
-        self.popover = None;
-        self.modal = Some(Modal { kind, input, _sub: sub });
+        self.overlays.menu = None;
+        self.overlays.popover = None;
+        self.overlays.modal = Some(Modal { kind, input, _sub: sub });
         cx.notify();
     }
 }

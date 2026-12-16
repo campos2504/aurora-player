@@ -54,21 +54,8 @@ enum DropKind {
 }
 
 impl Aurora {
-    /// Estatísticas de escuta usadas pelas regras das playlists inteligentes.
     fn smart_stats(&self) -> smart::Stats<'_> {
-        smart::Stats {
-            favorites: &self.st.favorites,
-            play_counts: &self.st.play_counts,
-            last_played: &self.st.last_played,
-            ratings: &self.st.ratings,
-            now: smart::now_secs(),
-            seed: self.smart.seed,
-        }
-    }
-
-    pub fn smart_rows(&self, i: usize) -> Vec<TrackIx> {
-        let Some(pl) = self.st.smart_playlists.get(i) else { return Vec::new() };
-        pl.evaluate(&self.store.library, &self.smart_stats())
+        smart::Stats::new(&self.st, self.smart.seed)
     }
 
     fn smart_input(
@@ -117,8 +104,8 @@ impl Aurora {
         let limit = self.smart_input("25", &limit_text, &mut subs, window, cx);
         let rules = pl.rules.iter().map(|r| self.smart_rule_row(r, &mut subs, window, cx)).collect();
         window.focus(&name.focus_handle(cx), cx);
-        self.menu = None;
-        self.popover = None;
+        self.overlays.menu = None;
+        self.overlays.popover = None;
         self.smart.editor = Some(SmartEditor {
             target,
             name,
@@ -185,8 +172,8 @@ impl Aurora {
         }
         let pl = self.st.smart_playlists.remove(i);
         self.notify_toast(format!("Playlist inteligente “{}” excluída", pl.name));
-        self.page = self.page.after_smart_removed(i);
-        self.history = self.history.iter().map(|p| p.after_smart_removed(i)).collect();
+        self.browse.page = self.browse.page.after_smart_removed(i);
+        self.browse.history = self.browse.history.iter().map(|p| p.after_smart_removed(i)).collect();
         self.invalidate_rows();
         self.mark_dirty();
         cx.notify();
@@ -195,7 +182,7 @@ impl Aurora {
     // ───────────────────────────── barra lateral ─────────────────────────────
 
     pub fn render_smart_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let page = self.page;
+        let page = self.browse.page;
         let mut list = div().flex().flex_col().gap(px(2.0)).child(section_header(
             "Playlists inteligentes",
             [icon_button("smart-new", Icon::Plus, 14.0, theme.text_muted, theme)

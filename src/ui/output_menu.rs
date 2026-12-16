@@ -99,7 +99,7 @@ impl Aurora {
     /// Escolha numa lista de dispositivos; `close` fecha o popover.
     fn pick_output(&mut self, device: Option<String>, close: bool, cx: &mut Context<Self>) {
         if close {
-            self.popover = None;
+            self.overlays.popover = None;
         }
         self.select_output(device, cx);
     }
@@ -160,7 +160,7 @@ impl Aurora {
             self.refresh_outputs(cx);
             changed = true;
         }
-        let visible = self.popover == Some(Popover::Output) || self.page == Page::Settings;
+        let visible = self.overlays.popover == Some(Popover::Output) || self.browse.page == Page::Settings;
         let waiting = self.playback.output.output().is_none_or(|o| o.fell_back);
         if (visible || waiting) && self.audio_out.refreshed.is_none_or(|t| t.elapsed() > REFRESH_EVERY) {
             self.refresh_outputs(cx);

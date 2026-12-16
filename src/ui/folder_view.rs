@@ -11,7 +11,7 @@ use crate::folders;
 
 impl Aurora {
     pub fn current_folder(&self) -> Option<usize> {
-        match self.page {
+        match self.browse.page {
             Page::Folders => (!self.store.library.folders.is_empty()).then_some(0),
             Page::Folder(i) => (i < self.store.library.folders.len()).then_some(i),
             _ => None,
@@ -20,7 +20,7 @@ impl Aurora {
 
     pub fn render_folder_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let Some(node) = self.current_folder() else { return self.render_empty(theme, cx) };
-        let has_rows = !self.rows.is_empty();
+        let has_rows = !self.browse.rows.is_empty();
         let subfolders = (!self.store.library.folders[node].children.is_empty()).then(|| {
             div()
                 .id("subfolders")

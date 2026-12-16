@@ -9,7 +9,7 @@ use crate::ui::*;
 
 impl Aurora {
     pub(in crate::ui) fn render_empty(&self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let searching = !self.search.text.trim().is_empty();
+        let searching = !self.browse.search.text.trim().is_empty();
         let (title, hint) = if self.store.library.tracks.is_empty() {
             if self.store.scan.is_some() || self.store.loading {
                 ("Lendo sua biblioteca…", "As músicas aparecem aqui assim que a varredura terminar.")
@@ -19,7 +19,7 @@ impl Aurora {
         } else if searching {
             ("Nada encontrado", "Tente outro termo de busca.")
         } else {
-            self.page.empty_message()
+            self.browse.page.empty_message()
         };
         empty_state(10.0)
             .child(

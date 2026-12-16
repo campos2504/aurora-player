@@ -95,7 +95,7 @@ impl Aurora {
         let renames: HashMap<PathBuf, PathBuf> = update.renames.iter().cloned().collect();
         watch::migrate_state(&mut self.st, &update.renames);
         let old_paths: Vec<PathBuf> = self.store.library.tracks.iter().map(|t| t.path.clone()).collect();
-        let selected: HashSet<PathBuf> = if self.page == Page::Queue {
+        let selected: HashSet<PathBuf> = if self.browse.page == Page::Queue {
             HashSet::new()
         } else {
             self.selected_rows_tracks().1.iter().map(|&i| old_paths[i.index()].clone()).collect()
@@ -110,24 +110,24 @@ impl Aurora {
             }?;
             Some(lib.tracks[*first].path.clone())
         };
-        let page_anchor = anchor(self.page, &self.store.library);
+        let page_anchor = anchor(self.browse.page, &self.store.library);
         let folder_path = |p: Page, lib: &Library| match p {
             Page::Folder(i) => lib.folders.get(i).map(|f| f.path.clone()),
             _ => None,
         };
-        let page_folder = folder_path(self.page, &self.store.library);
+        let page_folder = folder_path(self.browse.page, &self.store.library);
         let history_folders: Vec<Option<PathBuf>> =
-            self.history.iter().map(|&p| folder_path(p, &self.store.library)).collect();
+            self.browse.history.iter().map(|&p| folder_path(p, &self.store.library)).collect();
         let history_anchors: Vec<Option<PathBuf>> =
-            self.history.iter().map(|&p| anchor(p, &self.store.library)).collect();
+            self.browse.history.iter().map(|&p| anchor(p, &self.store.library)).collect();
 
         let tracks = watch::merge_update(std::mem::take(&mut self.store.library.tracks), &update);
         let lib = Library::from_tracks(tracks);
         let follow = |p: &PathBuf| renames.get(p).unwrap_or(p).clone();
         let queue_len = self.playback.queue.items.len();
         self.remap_tracks(&TrackRemap::from_paths(&old_paths, &lib, follow));
-        if self.page == Page::Queue && self.playback.queue.items.len() != queue_len {
-            self.selection.clear();
+        if self.browse.page == Page::Queue && self.playback.queue.items.len() != queue_len {
+            self.browse.selection.clear();
         }
         let relocate = |p: Page, anchor: Option<&PathBuf>, folder: Option<&PathBuf>| -> Page {
             let target = anchor.and_then(|a| lib.by_path.get(&follow(a)).copied());
@@ -150,8 +150,9 @@ impl Aurora {
                 (p, _) => p,
             }
         };
-        self.page = relocate(self.page, page_anchor.as_ref(), page_folder.as_ref());
-        self.history = self
+        self.browse.page = relocate(self.browse.page, page_anchor.as_ref(), page_folder.as_ref());
+        self.browse.history = self
+            .browse
             .history
             .iter()
             .zip(history_anchors.iter().zip(&history_folders))
@@ -161,15 +162,16 @@ impl Aurora {
         self.store.library = lib;
         self.invalidate_rows();
         self.refresh_rows();
-        if self.page != Page::Queue {
+        if self.browse.page != Page::Queue {
             let rows: Vec<RowIx> = self
+                .browse
                 .rows
                 .iter()
                 .enumerate()
                 .filter(|&(_, &t)| selected.contains(&self.store.library.tracks[t].path))
                 .map(|(r, _)| RowIx(r))
                 .collect();
-            self.selection.set(rows);
+            self.browse.selection.set(rows);
         }
         if let Some(t) = self.current_track() {
             let (accent, path) = (t.accent, t.path.clone());

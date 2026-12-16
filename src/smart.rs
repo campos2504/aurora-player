@@ -100,6 +100,20 @@ pub struct Stats<'a> {
     pub seed: u64,
 }
 
+impl<'a> Stats<'a> {
+    /// Estatísticas do estado salvo, agora, com a semente da ordem aleatória.
+    pub fn new(st: &'a crate::state::PersistedState, seed: u64) -> Self {
+        Stats {
+            favorites: &st.favorites,
+            play_counts: &st.play_counts,
+            last_played: &st.last_played,
+            ratings: &st.ratings,
+            now: now_secs(),
+            seed,
+        }
+    }
+}
+
 pub const FIELDS: &[Field] = &[
     Field::Title,
     Field::Artist,

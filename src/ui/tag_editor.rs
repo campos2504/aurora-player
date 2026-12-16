@@ -156,9 +156,9 @@ impl Aurora {
         let first_cover = picked[0].cover.clone();
         let cue = picked.iter().any(|t| t.is_cue());
         let mixed = picked.iter().any(|t| t.cover != first_cover);
-        self.menu = None;
-        self.popover = None;
-        self.modal = None;
+        self.overlays.menu = None;
+        self.overlays.popover = None;
+        self.overlays.modal = None;
         self.tags.editor = Some(TagEditor {
             paths: paths.clone(),
             fields: Vec::new(),

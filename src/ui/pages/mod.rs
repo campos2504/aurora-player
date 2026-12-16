@@ -18,7 +18,7 @@ use crate::ui::*;
 
 impl Aurora {
     pub fn render_page(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
-        match self.page.kind() {
+        match self.browse.page.kind() {
             PageKind::Tracks => self.render_track_page(theme, cx),
             PageKind::Grid => self.render_grid(theme, window, cx),
             PageKind::Folders => self.render_folder_page(theme, cx),
@@ -56,7 +56,7 @@ impl Aurora {
                 MouseButton::Left,
                 cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
                     if ev.click_count >= 2 {
-                        this.selection.select_only(row);
+                        this.browse.selection.select_only(row);
                         activate(this, row, cx);
                     } else {
                         this.press_row(row, ev, cx);
@@ -79,15 +79,15 @@ impl Aurora {
     /// a seleção só se reduz ao soltar (`release_row`), para permitir arrastar o grupo.
     fn press_row(&mut self, row: RowIx, ev: &MouseDownEvent, cx: &mut Context<Self>) {
         let m = ev.modifiers;
-        if m.shift || m.secondary(cx) || !self.selection.contains(row) {
+        if m.shift || m.secondary(cx) || !self.browse.selection.contains(row) {
             self.click_row(row, m, cx);
         }
     }
 
     fn release_row(&mut self, row: RowIx, ev: &ClickEvent, cx: &mut Context<Self>) {
         let m = ev.modifiers();
-        if ev.click_count() == 1 && !m.shift && !m.secondary(cx) && self.selection.len() > 1 {
-            self.selection.select_only(row);
+        if ev.click_count() == 1 && !m.shift && !m.secondary(cx) && self.browse.selection.len() > 1 {
+            self.browse.selection.select_only(row);
             cx.notify();
         }
     }
@@ -96,7 +96,7 @@ impl Aurora {
     /// A seleção é convertida uma vez por quadro (`drag_payload`), não uma vez por linha
     /// visível: com 50 mil linhas selecionadas isso deixava cada quadro 6× mais lento.
     fn drag_value(&self, row: RowIx, source: DragSource) -> DraggedTracks {
-        let (rows, tracks): DragPayload = match (&self.drag_payload, self.selection.contains(row)) {
+        let (rows, tracks): DragPayload = match (&self.browse.drag_payload, self.browse.selection.contains(row)) {
             (Some((rows, tracks)), true) => (rows.clone(), tracks.clone()),
             _ => (vec![row].into(), self.row_track(row).into_iter().collect::<Vec<_>>().into()),
         };

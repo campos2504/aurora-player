@@ -4,7 +4,6 @@
 
 use super::Aurora;
 use crate::assets::Icon;
-use crate::library::{TrackIx, fold};
 use crate::library_store::Remap;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -189,56 +188,6 @@ impl Page {
 }
 
 impl Aurora {
-    /// Faixas de uma página de lista, na ordem natural dela (antes de busca e ordenação).
-    pub fn page_rows(&self, page: Page) -> Vec<TrackIx> {
-        let lib = &self.store.library;
-        let st = &self.st;
-        let in_library = |paths: &[std::path::PathBuf]| -> Vec<TrackIx> {
-            paths.iter().filter_map(|p| lib.by_path.get(p).copied()).collect()
-        };
-        match page {
-            Page::Songs => lib.ixs().collect(),
-            Page::Favorites => lib.ixs().filter(|&i| st.favorites.contains(&lib.tracks[i].path)).collect(),
-            Page::Recent => in_library(&st.recent),
-            Page::MostPlayed => {
-                let mut v: Vec<(TrackIx, u32)> =
-                    st.play_counts.iter().filter_map(|(p, c)| lib.by_path.get(p).map(|&i| (i, *c))).collect();
-                v.sort_by_key(|&(_, plays)| std::cmp::Reverse(plays));
-                v.into_iter().take(100).map(|(i, _)| i).collect()
-            }
-            Page::RecentlyAdded => {
-                let mut v: Vec<TrackIx> = lib.ixs().collect();
-                v.sort_by_key(|&i| std::cmp::Reverse(lib.tracks[i].added));
-                v.truncate(500);
-                v
-            }
-            Page::Album(a) => lib.albums.get(a).map(|a| a.tracks.clone()).unwrap_or_default(),
-            Page::Artist(a) => lib.artists.get(a).map(|a| a.tracks.clone()).unwrap_or_default(),
-            Page::Genre(g) => lib.genres.get(g).map(|g| g.tracks.clone()).unwrap_or_default(),
-            Page::Playlist(p) => st.playlists.get(p).map(|pl| in_library(&pl.tracks)).unwrap_or_default(),
-            Page::Smart(i) => self.smart_rows(i),
-            Page::Folders => lib.folders.first().map(|f| f.tracks.clone()).unwrap_or_default(),
-            Page::Folder(f) => lib.folders.get(f).map(|f| f.tracks.clone()).unwrap_or_default(),
-            Page::Albums | Page::Artists | Page::Genres | Page::Queue | Page::NowPlaying | Page::Settings => Vec::new(),
-        }
-    }
-
-    /// Itens de uma página de grade que contêm todos os termos da busca.
-    pub fn grid_items(&self, page: Page, terms: &[&str]) -> Vec<usize> {
-        let lib = &self.store.library;
-        let matching = |n: usize, hay: &dyn Fn(usize) -> String| -> Vec<usize> {
-            (0..n).filter(|&i| terms.iter().all(|t| fold(&hay(i)).contains(t))).collect()
-        };
-        match page {
-            Page::Albums => {
-                matching(lib.albums.len(), &|i| format!("{} {}", lib.albums[i].title, lib.albums[i].artist))
-            }
-            Page::Artists => matching(lib.artists.len(), &|i| lib.artists[i].name.clone()),
-            Page::Genres => matching(lib.genres.len(), &|i| lib.genres[i].name.clone()),
-            _ => Vec::new(),
-        }
-    }
-
     /// Contador ao lado do item da barra lateral.
     pub fn nav_count(&self, page: Page) -> Option<usize> {
         let lib = &self.store.library;

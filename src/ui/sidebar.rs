@@ -52,7 +52,7 @@ impl Aurora {
 
     fn nav_link(&self, target: Page, theme: &Theme, cx: &mut Context<Self>) -> Option<Stateful<Div>> {
         let (id, ic, label) = target.nav_entry()?;
-        let selected = self.page.nav_parent() == target;
+        let selected = self.browse.page.nav_parent() == target;
         Some(
             nav_item(id, ic, SharedString::from(label), self.nav_count(target), selected, theme)
                 .on_click(cx.listener(move |this, _, _, cx| this.navigate(target, cx))),
@@ -111,7 +111,7 @@ impl Aurora {
         let drop_bg = theme.accent_alpha(0.22);
         let drop_border = theme.accent_alpha(0.7);
         for (i, pl) in self.st.playlists.iter().enumerate() {
-            let selected = self.page == Page::Playlist(i);
+            let selected = self.browse.page == Page::Playlist(i);
             playlists = playlists.child(
                 nav_item(("pl", i), Icon::Playlist, pl.name.clone().into(), Some(pl.tracks.len()), selected, theme)
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Playlist(i), cx)))
@@ -141,10 +141,10 @@ impl Aurora {
     }
 
     fn render_search(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let input = self.search.input.clone();
+        let input = self.browse.search.input.clone();
         input.update(cx, |input, _| input.set_style(InputStyle::from_theme(theme)));
         let focused = input.focus_handle(cx).is_focused(window);
-        let empty = self.search.text.is_empty();
+        let empty = self.browse.search.text.is_empty();
         div()
             .id("search")
             .flex()
@@ -160,7 +160,7 @@ impl Aurora {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    window.focus(&this.search.input.focus_handle(cx), cx);
+                    window.focus(&this.browse.search.input.focus_handle(cx), cx);
                     cx.stop_propagation();
                 }),
             )
@@ -185,14 +185,14 @@ impl Aurora {
     ) {
         match event {
             TextInputEvent::Changed => {
-                self.search.text = input.read(cx).text().to_string();
+                self.browse.search.text = input.read(cx).text().to_string();
                 self.on_search_changed(cx);
             }
             TextInputEvent::Confirm => {
                 // Enter toca o primeiro resultado.
                 self.refresh_rows();
-                if self.page.is_track_list() && !self.rows.is_empty() {
-                    let rows = self.rows.clone();
+                if self.browse.page.is_track_list() && !self.browse.rows.is_empty() {
+                    let rows = self.browse.rows.clone();
                     self.play_list(rows, 0, cx);
                 }
                 window.focus(&self.focus, cx);
@@ -205,17 +205,17 @@ impl Aurora {
     }
 
     fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        self.search.input.update(cx, |input, cx| input.set_text("", window, cx));
-        self.search.text.clear();
+        self.browse.search.input.update(cx, |input, cx| input.set_text("", window, cx));
+        self.browse.search.text.clear();
         self.on_search_changed(cx);
     }
 
     fn on_search_changed(&mut self, cx: &mut Context<Self>) {
         // Buscar a partir de páginas sem lista leva à lista de músicas.
-        if !self.page.is_searchable() {
+        if !self.browse.page.is_searchable() {
             self.navigate(Page::Songs, cx);
         }
-        self.list_scroll = gpui::UniformListScrollHandle::new();
+        self.browse.list_scroll = gpui::UniformListScrollHandle::new();
         self.invalidate_rows();
         cx.notify();
     }

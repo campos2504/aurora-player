@@ -12,7 +12,7 @@ use crate::assets::Icon;
 
 impl Aurora {
     pub(super) fn render_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let Some(menu) = &self.menu else { return div().into_any_element() };
+        let Some(menu) = &self.overlays.menu else { return div().into_any_element() };
         let (tracks, position, show_playlists) = (menu.tracks.clone(), menu.position, menu.show_playlists);
         let first = tracks.first().copied().unwrap_or_default();
 
@@ -50,12 +50,12 @@ impl Aurora {
     }
 
     fn close_menu(&mut self, cx: &mut Context<Self>) {
-        self.menu = None;
+        self.overlays.menu = None;
         cx.notify();
     }
 
     fn set_menu_playlists(&mut self, show: bool, cx: &mut Context<Self>) {
-        if let Some(m) = &mut self.menu {
+        if let Some(m) = &mut self.overlays.menu {
             m.show_playlists = show;
         }
         cx.notify()
@@ -63,7 +63,7 @@ impl Aurora {
 
     /// Submenu "Adicionar à playlist": voltar, nova playlist e as playlists existentes.
     fn menu_playlist_items(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(menu) = &self.menu else { return Vec::new() };
+        let Some(menu) = &self.overlays.menu else { return Vec::new() };
         let tracks = menu.tracks.clone();
         let mut items = vec![
             menu_item("m-back", Some(Icon::ChevronLeft), "Voltar".to_string(), false, theme)
@@ -94,7 +94,7 @@ impl Aurora {
 
     /// Menu principal: ações para as faixas, avaliação, navegação e as ações da origem.
     fn menu_track_items(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(menu) = &self.menu else { return Vec::new() };
+        let Some(menu) = &self.overlays.menu else { return Vec::new() };
         let (tracks, rows, origin) = (menu.tracks.clone(), menu.rows.clone(), menu.origin);
         let single = tracks.len() == 1;
         // Favoritar em lote: se todas já são favoritas, desfavorita todas.
@@ -158,7 +158,7 @@ impl Aurora {
                 }
             }
             _ => {
-                let rows = self.rows.clone();
+                let rows = self.browse.rows.clone();
                 let start = rows.iter().position(|&r| r == first).unwrap_or(0);
                 if rows.is_empty() { self.play_list(vec![first], 0, cx) } else { self.play_list(rows, start, cx) }
             }
@@ -175,7 +175,7 @@ impl Aurora {
             items.push(
                 menu_item("m-album", Some(Icon::Disc), "Ir para o álbum".to_string(), false, theme)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
+                        this.overlays.menu = None;
                         this.navigate(Page::Album(a), cx)
                     }))
                     .into_any_element(),
@@ -185,7 +185,7 @@ impl Aurora {
             items.push(
                 menu_item("m-artist", Some(Icon::User), "Ir para o artista".to_string(), false, theme)
                     .on_click(cx.listener(move |this, _, _, cx| {
-                        this.menu = None;
+                        this.overlays.menu = None;
                         this.navigate(Page::Artist(a), cx)
                     }))
                     .into_any_element(),
@@ -209,7 +209,7 @@ impl Aurora {
 
     /// Ações da lista de origem: mover/remover na playlist ou remover da fila.
     fn menu_origin_items(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
-        let Some(menu) = &self.menu else { return Vec::new() };
+        let Some(menu) = &self.overlays.menu else { return Vec::new() };
         let (tracks, rows) = (menu.tracks.clone(), menu.rows.clone());
         let first = tracks.first().copied().unwrap_or_default();
         let mut items = Vec::new();
@@ -234,7 +234,7 @@ impl Aurora {
                     danger_item("m-rm-pl", Icon::Trash, "Remover da playlist", theme)
                         .on_click(cx.listener(move |this, _, _, cx| {
                             this.remove_from_playlist_many(playlist, &tracks);
-                            this.selection.clear();
+                            this.browse.selection.clear();
                             this.close_menu(cx)
                         }))
                         .into_any_element(),

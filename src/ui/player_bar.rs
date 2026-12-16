@@ -221,12 +221,12 @@ impl Aurora {
             .w(px(300.0))
             .flex_none()
             .child(
-                icon_button("btn-now", Icon::Expand, 15.0, on(self.page == Page::NowPlaying), theme)
+                icon_button("btn-now", Icon::Expand, 15.0, on(self.browse.page == Page::NowPlaying), theme)
                     .tip("Tocando agora · letra e visualizador")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_page(Page::NowPlaying, cx))),
             )
             .child(
-                icon_button("btn-queue", Icon::Queue, 16.0, on(self.page == Page::Queue), theme)
+                icon_button("btn-queue", Icon::Queue, 16.0, on(self.browse.page == Page::Queue), theme)
                     .tip("Fila")
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_page(Page::Queue, cx))),
             )
@@ -235,7 +235,7 @@ impl Aurora {
                     "btn-cast",
                     Icon::Cast,
                     16.0,
-                    on(self.is_casting() || self.popover == Some(Popover::Cast)),
+                    on(self.is_casting() || self.overlays.popover == Some(Popover::Cast)),
                     theme,
                 )
                 .tip("Transmitir")
@@ -249,7 +249,7 @@ impl Aurora {
                     "btn-eq",
                     Icon::Sliders,
                     16.0,
-                    on(self.eq.enabled() || self.popover == Some(Popover::Equalizer)),
+                    on(self.eq.enabled() || self.overlays.popover == Some(Popover::Equalizer)),
                     theme,
                 )
                 .tip("Equalizador")
@@ -318,14 +318,19 @@ impl Aurora {
         } else {
             Icon::Volume2
         };
-        let mute =
-            icon_button("btn-mute", vol_icon, 16.0, toggle_color(self.popover == Some(Popover::Output), theme), theme)
-                .tip("Mudo · clique direito: saída de áudio")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_mute();
-                    cx.notify()
-                }))
-                .on_mouse_down(MouseButton::Right, cx.listener(Self::on_output_menu_click));
+        let mute = icon_button(
+            "btn-mute",
+            vol_icon,
+            16.0,
+            toggle_color(self.overlays.popover == Some(Popover::Output), theme),
+            theme,
+        )
+        .tip("Mudo · clique direito: saída de áudio")
+        .on_click(cx.listener(|this, _, _, cx| {
+            this.toggle_mute();
+            cx.notify()
+        }))
+        .on_mouse_down(MouseButton::Right, cx.listener(Self::on_output_menu_click));
         let slider = div()
             .id("volume")
             .w(px(96.0))
@@ -364,11 +369,11 @@ impl Aurora {
 
     /// Botões "Tocando agora" e "Fila" da barra: abrem a página ou voltam se ela já está aberta.
     fn toggle_page(&mut self, page: Page, cx: &mut Context<Self>) {
-        if self.page == page { self.go_back(cx) } else { self.navigate(page, cx) }
+        if self.browse.page == page { self.go_back(cx) } else { self.navigate(page, cx) }
     }
 
     pub fn toggle_popover(&mut self, p: Popover) {
-        self.popover = if self.popover == Some(p) { None } else { Some(p) };
-        self.menu = None;
+        self.overlays.popover = if self.overlays.popover == Some(p) { None } else { Some(p) };
+        self.overlays.menu = None;
     }
 }

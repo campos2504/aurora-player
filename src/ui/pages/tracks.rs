@@ -29,13 +29,13 @@ impl Aurora {
     /// gênero, playlist), nome, capa e resumo dele.
     fn hero(&self) -> Hero {
         let lib = &self.store.library;
-        let n = self.rows.len();
-        let dur: u64 = self.rows.iter().map(|&i| lib.tracks[i].duration_ms).sum();
+        let n = self.browse.rows.len();
+        let dur: u64 = self.browse.rows.iter().map(|&i| lib.tracks[i].duration_ms).sum();
         let stats = format!("{} · {}", plural(n, "faixa", "faixas"), format_long(dur));
-        let first_cover = || self.rows.first().and_then(|&i| lib.tracks[i].cover.clone());
+        let first_cover = || self.browse.rows.first().and_then(|&i| lib.tracks[i].cover.clone());
         let mut hero = Hero {
-            kicker: self.page.kicker().into(),
-            title: self.page.title().into(),
+            kicker: self.browse.page.kicker().into(),
+            title: self.browse.page.title().into(),
             subtitle: stats.clone().into(),
             cover: None,
             round: false,
@@ -45,7 +45,7 @@ impl Aurora {
             hero.subtitle = subtitle.into();
             hero.cover = Some(cover);
         };
-        match self.page {
+        match self.browse.page {
             Page::Smart(i) => {
                 if let Some(pl) = self.st.smart_playlists.get(i) {
                     item(&pl.name, format!("{} · {}", pl.summary(), stats), first_cover());
@@ -81,7 +81,7 @@ impl Aurora {
     pub(super) fn render_track_page(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
         let hero = self.hero();
         let actions = self.hero_actions(theme, cx);
-        let body: AnyElement = if self.rows.is_empty() {
+        let body: AnyElement = if self.browse.rows.is_empty() {
             self.render_empty(theme, cx)
         } else {
             self.render_track_list(theme, cx).into_any_element()
@@ -91,7 +91,7 @@ impl Aurora {
 
     /// Tocar, aleatório e fila para as linhas da página, mais as ações da playlist aberta.
     fn hero_actions(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
-        let rows = self.rows.clone();
+        let rows = self.browse.rows.clone();
         let mut actions = div()
             .flex()
             .items_center()
@@ -118,7 +118,7 @@ impl Aurora {
             );
         let action =
             |id: &'static str, ic: Icon, tip: &'static str| icon_button(id, ic, 17.0, theme.text_muted, theme).tip(tip);
-        match self.page {
+        match self.browse.page {
             Page::Playlist(p) => {
                 actions = actions
                     .child(action("pl-rename", Icon::Lyrics, "Renomear").on_click(cx.listener(
@@ -162,12 +162,12 @@ impl Aurora {
         div().flex().flex_col().flex_1().min_h_0().child(self.render_columns(theme, cx)).child(
             uniform_list(
                 "tracks",
-                self.rows.len(),
+                self.browse.rows.len(),
                 cx.processor(|this, range: Range<usize>, _window, cx| {
                     range.map(|i| this.render_track_row(i, cx)).collect::<Vec<_>>()
                 }),
             )
-            .track_scroll(&self.list_scroll)
+            .track_scroll(&self.browse.list_scroll)
             .flex_1()
             .px(px(PAD - 12.0))
             .pb(px(12.0)),
@@ -175,7 +175,7 @@ impl Aurora {
     }
 
     fn render_columns(&self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
-        let (key, asc) = self.sort;
+        let (key, asc) = self.browse.sort;
         let col = |id: &'static str, label: &'static str, k: SortKey, cx: &mut Context<Self>| {
             let active = key == k;
             div()
@@ -237,26 +237,27 @@ impl Aurora {
     fn render_track_row(&mut self, i: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
         let row = RowIx(i);
-        let Some((idx, t)) = self.rows.get(i).and_then(|&ix| Some((ix, self.store.library.get(ix)?))) else {
+        let Some((idx, t)) = self.browse.rows.get(i).and_then(|&ix| Some((ix, self.store.library.get(ix)?))) else {
             return div().into_any_element();
         };
         let playing_this = self.playback.now.as_ref().is_some_and(|n| n.track == idx);
-        let selected = self.selection.contains(row);
+        let selected = self.browse.selection.contains(row);
         let fav = self.st.favorites.contains(&t.path);
         let plays = self.st.play_counts.get(&t.path).copied().unwrap_or(0);
         let hover = theme.glass_hover;
         let accent = theme.accent;
-        let (source, playlist) = match self.page {
+        let (source, playlist) = match self.browse.page {
             Page::Playlist(p) => (DragSource::Playlist(p), Some(p)),
             _ => (DragSource::Library, None),
         };
         // Reordenar só faz sentido na ordem natural da playlist, sem filtro de busca.
-        let reorder = playlist.filter(|_| self.sort.0 == SortKey::Natural && self.search.text.trim().is_empty());
+        let reorder =
+            playlist.filter(|_| self.browse.sort.0 == SortKey::Natural && self.browse.search.text.trim().is_empty());
         let disc = self.disc_label(i);
         let rating = self.rating_of_path(&t.path);
 
         self.list_row(("row", idx.index()), row, source, cx, |this, row, cx| {
-            let rows = this.rows.clone();
+            let rows = this.browse.rows.clone();
             this.play_list(rows, row.0, cx);
         })
         .group("track-row")
@@ -329,26 +330,26 @@ impl Aurora {
 
     /// Álbuns com vários discos: número do disco quando a linha abre um disco novo.
     fn disc_label(&self, row: usize) -> Option<u32> {
-        let disc_of = |r: usize| self.rows.get(r).map(|&i| self.store.library.tracks[i].disc_no.unwrap_or(1));
+        let disc_of = |r: usize| self.browse.rows.get(r).map(|&i| self.store.library.tracks[i].disc_no.unwrap_or(1));
         let disc = disc_of(row)?;
         (self.is_multi_disc() && (row == 0 || disc_of(row - 1) != Some(disc))).then_some(disc)
     }
 
     fn is_multi_disc(&self) -> bool {
-        matches!(self.page, Page::Album(_))
-            && self.rows.iter().any(|&i| self.store.library.tracks[i].disc_no.unwrap_or(1) > 1)
+        matches!(self.browse.page, Page::Album(_))
+            && self.browse.rows.iter().any(|&i| self.store.library.tracks[i].disc_no.unwrap_or(1) > 1)
     }
 
     /// Número da linha (no álbum, o da faixa; com vários discos, "disco-faixa") ou as
     /// barrinhas animadas na faixa que está tocando.
     fn track_number(&self, row: usize, theme: &Theme) -> AnyElement {
-        let Some((idx, t)) = self.rows.get(row).and_then(|&i| Some((i, self.store.library.get(i)?))) else {
+        let Some((idx, t)) = self.browse.rows.get(row).and_then(|&i| Some((i, self.store.library.get(i)?))) else {
             return div().into_any_element();
         };
         if self.playback.now.as_ref().is_some_and(|n| n.track == idx) {
             return mini_bars(&self.spectrum.bars, theme, self.is_playing()).into_any_element();
         }
-        let album_page = matches!(self.page, Page::Album(_));
+        let album_page = matches!(self.browse.page, Page::Album(_));
         let n = if album_page { t.track_no.map_or(row + 1, |n| n as usize) } else { row + 1 };
         let label = if self.is_multi_disc() { format!("{}-{n:02}", t.disc_no.unwrap_or(1)) } else { n.to_string() };
         div().text_color(theme.text_faint).child(label).into_any_element()
@@ -375,7 +376,7 @@ impl Aurora {
 
     /// Álbum e, quando ordenado por data de entrada (ou em "Adicionadas"), a data.
     fn album_cell(&self, t: &Track, theme: &Theme) -> Div {
-        let show_added = self.sort.0 == SortKey::Added || self.page == Page::RecentlyAdded;
+        let show_added = self.browse.sort.0 == SortKey::Added || self.browse.page == Page::RecentlyAdded;
         let added = show_added.then(|| format!("Adicionada em {}", crate::smart::format_date(t.added)));
         div()
             .flex_basis(px(0.0))
