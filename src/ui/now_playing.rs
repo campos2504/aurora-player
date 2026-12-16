@@ -104,6 +104,7 @@ impl Aurora {
                         })),
                     ),
             )
+            .child(div().w_full().child(self.render_stars("np-stars", vec![idx], 16.0, theme, cx)))
             .child(
                 div()
                     .w_full()

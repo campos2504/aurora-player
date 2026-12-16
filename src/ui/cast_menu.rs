@@ -105,7 +105,9 @@ impl Aurora {
             return false;
         }
         let Some(track) = self.library.tracks.get(idx).cloned() else { return true };
-        let (Some(mime), Some(server)) = (content_type(&track.path), self.cast.server.clone()) else {
+        // Faixas de CUE (trecho de um arquivo) e DSD precisariam de transcodificação.
+        let mime = if track.is_cue() { None } else { content_type(&track.path) };
+        let (Some(mime), Some(server)) = (mime, self.cast.server.clone()) else {
             // Sem transcodificação: formatos que o receptor não lê são pulados.
             self.notify_toast("Formato não suportado no Chromecast");
             self.failures += 1;
@@ -121,7 +123,7 @@ impl Aurora {
         // A faixa também fica carregada (pausada) no motor local: os controles seguem coerentes
         // e, ao parar a transmissão, a reprodução retoma daqui. Sem gapless/crossfade locais.
         self.transition = None;
-        if let Err(err) = self.engine.load(&track.path, start, true, self.gain_for(idx)) {
+        if let Err(err) = self.engine.load(&track, start, true, self.gain_for(idx)) {
             log::warn!("cast: motor local não carregou {}: {err:#}", track.path.display());
         }
 

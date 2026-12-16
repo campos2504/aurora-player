@@ -38,6 +38,7 @@ impl Aurora {
             layers.push(self.backdrop("modal-backdrop", true, cx));
             layers.push(self.render_modal(theme, window, cx));
         }
+        layers.extend(self.render_smart_layers(theme, window, cx));
         if self.selection.len() > 1 && self.list_len().is_some() {
             layers.push(self.render_selection_pill(theme, cx));
         }
@@ -405,7 +406,7 @@ impl Aurora {
         // Álbum, artista e pasta só fazem sentido para uma faixa.
         let album = single.then(|| self.library.albums.iter().position(|a| a.tracks.contains(&first))).flatten();
         let artist = single.then(|| self.library.artists.iter().position(|a| a.tracks.contains(&first))).flatten();
-        let path = single.then(|| self.track(first).map(|t| t.path.clone())).flatten();
+        let path = single.then(|| self.track(first).map(|t| t.file_path().to_path_buf())).flatten();
 
         let mut body = div()
             .id("ctx-menu")
@@ -585,6 +586,7 @@ impl Aurora {
                         }
                     })),
                 )
+                .child(self.render_menu_rating(&tracks, theme, cx))
                 .when(single, |el| el.child(separator(theme)))
                 .when_some(album, |el, a| {
                     el.child(
@@ -818,7 +820,7 @@ impl Aurora {
     }
 }
 
-fn menu_heading(label: &str, theme: &Theme) -> impl IntoElement {
+pub(super) fn menu_heading(label: &str, theme: &Theme) -> impl IntoElement {
     div()
         .px(px(10.0))
         .py(px(6.0))
@@ -828,7 +830,7 @@ fn menu_heading(label: &str, theme: &Theme) -> impl IntoElement {
         .child(label.to_uppercase())
 }
 
-fn menu_item(
+pub(super) fn menu_item(
     id: impl Into<gpui::ElementId>,
     ic: Option<Icon>,
     label: impl Into<SharedString>,

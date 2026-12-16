@@ -2,6 +2,7 @@
 
 mod cast_menu;
 mod dnd;
+mod folder_view;
 mod image_lru;
 mod input;
 mod now_playing;
@@ -10,8 +11,10 @@ mod output_menu;
 mod overlays;
 mod pages;
 mod player_bar;
+mod rating;
 mod scrobble_settings;
 pub mod selection;
+mod smart_ui;
 pub mod theme;
 mod view;
 mod widgets;
@@ -134,6 +137,10 @@ pub enum Page {
     Artist(usize),
     Genre(usize),
     Playlist(usize),
+    Smart(usize),
+    RecentlyAdded,
+    Folders,
+    Folder(usize),
 }
 
 impl Page {
@@ -148,6 +155,10 @@ impl Page {
                 | Page::Artist(_)
                 | Page::Genre(_)
                 | Page::Playlist(_)
+                | Page::Smart(_)
+                | Page::RecentlyAdded
+                | Page::Folders
+                | Page::Folder(_)
         )
     }
 }
@@ -160,6 +171,8 @@ pub enum SortKey {
     Album,
     Duration,
     Plays,
+    Added,
+    Rating,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -276,6 +289,7 @@ pub struct Aurora {
     pub sleep: Option<SleepTimer>,
     pub toast: Option<(String, Instant)>,
     pub cast: crate::cast::CastState,
+    pub smart: smart_ui::SmartUi,
     pub audio_out: output_menu::OutputUi,
     pub scrobble: scrobble_settings::ScrobbleState,
 
@@ -378,6 +392,7 @@ impl Aurora {
             sleep: None,
             toast: None,
             cast: Default::default(),
+            smart: Default::default(),
             audio_out: Default::default(),
             scrobble: Default::default(),
             accent,
@@ -522,6 +537,10 @@ impl Aurora {
             if let Page::Album(a) = page {
                 self.queue_album_cover(a, cx);
             }
+            // Ordem aleatória nova a cada visita (estável enquanto a página fica aberta).
+            if let Page::Smart(_) = page {
+                self.smart.seed = rand::random();
+            }
         }
         cx.notify();
     }
@@ -543,7 +562,10 @@ impl Aurora {
             self.search.text.clone(),
             self.sort.0,
             self.sort.1,
-            self.library.tracks.len() ^ self.st.playlists.len() << 32 ^ self.st.favorites.len() << 48,
+            self.library.tracks.len()
+                ^ self.st.playlists.len() << 32
+                ^ self.st.favorites.len() << 48
+                ^ self.st.smart_playlists.len() << 40,
         );
         if self.rows_key.as_ref() == Some(&key) {
             return;
@@ -574,6 +596,15 @@ impl Aurora {
                 .get(p)
                 .map(|pl| pl.tracks.iter().filter_map(|path| lib.by_path.get(path).copied()).collect())
                 .unwrap_or_default(),
+            Page::Smart(i) => self.smart_rows(i),
+            Page::RecentlyAdded => {
+                let mut v: Vec<usize> = (0..lib.tracks.len()).collect();
+                v.sort_by_key(|&i| std::cmp::Reverse(lib.tracks[i].added));
+                v.truncate(500);
+                v
+            }
+            Page::Folders => lib.folders.first().map(|f| f.tracks.clone()).unwrap_or_default(),
+            Page::Folder(f) => lib.folders.get(f).map(|f| f.tracks.clone()).unwrap_or_default(),
             _ => Vec::new(),
         };
         let mut rows: Vec<usize> =
@@ -596,6 +627,8 @@ impl Aurora {
                         SortKey::Artist => ta.sort_artist.cmp(&tb.sort_artist),
                         SortKey::Album => ta.sort_album.cmp(&tb.sort_album).then(ta.track_no.cmp(&tb.track_no)),
                         SortKey::Duration => ta.duration_ms.cmp(&tb.duration_ms),
+                        SortKey::Added => ta.added.cmp(&tb.added),
+                        SortKey::Rating => self.rating_of_path(&ta.path).cmp(&self.rating_of_path(&tb.path)),
                         SortKey::Plays | SortKey::Natural => std::cmp::Ordering::Equal,
                     };
                     if asc { ord } else { ord.reverse() }
@@ -679,7 +712,7 @@ impl Aurora {
         }
         let Some(track) = self.library.tracks.get(idx).cloned() else { return };
         self.transition = None;
-        match self.engine.load(&track.path, start, paused, self.gain_for(idx)) {
+        match self.engine.load(&track, start, paused, self.gain_for(idx)) {
             Ok(()) => {
                 self.failures = 0;
                 self.became_current(idx, start, !paused, cx);
@@ -794,8 +827,8 @@ impl Aurora {
             if remaining as f32 > cf * 1000.0 {
                 return;
             }
-            let path = next_track.path.clone();
-            match self.engine.crossfade_to(&path, cf, self.gain_for(next)) {
+            let media = next_track.media();
+            match self.engine.crossfade_to(media, cf, self.gain_for(next)) {
                 Ok(()) => {
                     self.queue = peek;
                     self.became_current(next, Duration::ZERO, true, cx);
@@ -808,8 +841,8 @@ impl Aurora {
                 }
             }
         } else if remaining < 6_000 {
-            let path = next_track.path.clone();
-            match self.engine.queue_gapless(&path, self.gain_for(next)) {
+            let media = next_track.media();
+            match self.engine.queue_gapless(media, self.gain_for(next)) {
                 Ok(true) => self.transition = Some(Transition::Gapless(next)),
                 Ok(false) => self.transition = Some(Transition::Failed),
                 Err(err) => {
@@ -852,7 +885,8 @@ impl Aurora {
         self.online_track_started(&path, cx);
         let task = cx.background_executor().spawn({
             let path = path.clone();
-            async move { lyrics::load(&path) }
+            // Faixas de CUE não têm arquivo próprio: só letra da internet.
+            async move { if crate::formats::cue::is_virtual(&path) { Default::default() } else { lyrics::load(&path) } }
         });
         cx.spawn(async move |this, cx| {
             let lyrics = task.await;
@@ -1488,6 +1522,11 @@ impl Aurora {
                 .get(i)
                 .and_then(|g| lib.genres.iter().position(|b| b.name == g.name))
                 .map_or(Page::Genres, Page::Genre),
+            Page::Folder(i) => old_lib
+                .folders
+                .get(i)
+                .and_then(|f| lib.folders.iter().position(|b| b.path == f.path))
+                .map_or(Page::Folders, Page::Folder),
             p => p,
         };
         self.page = remap_page(self.page);
@@ -1526,7 +1565,7 @@ impl Aurora {
             if t.replay_gain_db.is_some() {
                 t.analyzed = true;
             } else {
-                pending.push(t.path.clone());
+                pending.push((t.path.clone(), t.media()));
             }
         }
         if pending.is_empty() {
@@ -1539,17 +1578,17 @@ impl Aurora {
         // Poucos trabalhadores puxando de uma fila comum: nenhum espera pelo mais lento de um
         // lote, e sobra pelo menos um núcleo para a interface e o áudio.
         let workers = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 4);
-        let paths = Arc::new(pending);
+        let pending = Arc::new(pending);
         let next = Arc::new(AtomicUsize::new(0));
         let cancel = Arc::new(AtomicBool::new(false));
         self.analysis_cancel = cancel.clone();
         let (tx, rx) = std::sync::mpsc::channel();
         for _ in 0..workers.min(total) {
-            let (paths, next, cancel, tx) = (paths.clone(), next.clone(), cancel.clone(), tx.clone());
+            let (pending, next, cancel, tx) = (pending.clone(), next.clone(), cancel.clone(), tx.clone());
             let _ = std::thread::Builder::new().name("loudness".into()).spawn(move || {
                 while !cancel.load(Ordering::Relaxed) {
-                    let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
-                    let m = loudness::analyze(path);
+                    let Some((path, media)) = pending.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    let m = loudness::analyze(media.clone());
                     if tx.send((path.clone(), m)).is_err() {
                         break;
                     }
@@ -1734,6 +1773,7 @@ impl Aurora {
             {
                 now.counted = true;
                 let path = self.library.tracks[now.track].path.clone();
+                self.st.last_played.insert(path.clone(), crate::smart::now_secs());
                 *self.st.play_counts.entry(path).or_insert(0) += 1;
                 self.mark_dirty();
             }

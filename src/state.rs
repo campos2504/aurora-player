@@ -10,6 +10,7 @@ use crate::dsp::EQ_BANDS;
 use crate::fsutil;
 use crate::paths;
 use crate::queue::Repeat;
+use crate::smart::SmartPlaylist;
 
 /// Como igualar o volume entre faixas.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -62,6 +63,12 @@ pub struct PersistedState {
     pub last_queue: Vec<PathBuf>,
     pub last_index: Option<usize>,
     pub last_position_ms: u64,
+    /// Playlists inteligentes (regras que se atualizam sozinhas).
+    pub smart_playlists: Vec<SmartPlaylist>,
+    /// Última vez que cada faixa contou como tocada (segundos Unix).
+    pub last_played: HashMap<PathBuf, u64>,
+    /// Avaliação em estrelas (1–5); sem entrada = sem avaliação.
+    pub ratings: HashMap<PathBuf, u8>,
 }
 
 impl Default for PersistedState {
@@ -92,6 +99,9 @@ impl Default for PersistedState {
             last_queue: Vec::new(),
             last_index: None,
             last_position_ms: 0,
+            smart_playlists: SmartPlaylist::defaults(),
+            last_played: HashMap::new(),
+            ratings: HashMap::new(),
         }
     }
 }
@@ -180,5 +190,9 @@ mod tests {
         let s: PersistedState = serde_json::from_str(r#"{"volume": 0.5}"#).unwrap();
         assert_eq!(s.volume, 0.5);
         assert_eq!(s.speed, 1.0);
+        // Estados antigos ganham as playlists inteligentes padrão; uma lista vazia salva continua vazia.
+        assert_eq!(s.smart_playlists.len(), 4);
+        let s: PersistedState = serde_json::from_str(r#"{"smart_playlists": []}"#).unwrap();
+        assert!(s.smart_playlists.is_empty());
     }
 }

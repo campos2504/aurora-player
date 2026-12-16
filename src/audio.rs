@@ -6,18 +6,16 @@
 //! - **crossfade**: a próxima faixa começa no outro deck subindo de volume enquanto
 //!   a atual desce, e os papéis se invertem.
 
-use std::fs::File;
-use std::io::BufReader;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow};
+use anyhow::{Result, anyhow};
 use rodio::mixer::Mixer;
-use rodio::{ChannelCount, Decoder, MixerDeviceSink, Player, SampleRate, Source};
+use rodio::{ChannelCount, MixerDeviceSink, Player, SampleRate, Source};
 
 use crate::dsp::{Analyzer, DspParams, Fader, Processor};
+use crate::formats::{self, BoxedSource, Media};
 use crate::output::{self, OutputInfo};
 
 /// Fonte que passa cada amostra pelo equalizador/ganho, aplica o fader do deck
@@ -339,23 +337,14 @@ impl AudioEngine {
         if self.bit_perfect { 1.0 } else { self.speed }
     }
 
-    fn decode(path: &Path) -> Result<Decoder<BufReader<File>>> {
-        let file = File::open(path).with_context(|| format!("abrindo {}", path.display()))?;
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let mut builder = Decoder::builder()
-            .with_data(BufReader::with_capacity(256 * 1024, file))
-            .with_byte_len(len)
-            .with_seekable(true)
-            .with_gapless(true);
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            builder = builder.with_hint(&ext.to_ascii_lowercase());
-        }
-        builder.build().map_err(|e| anyhow!("formato não suportado: {e}"))
+    /// Decodificador certo para o formato (rodio/symphonia, DSD) e, nas faixas de CUE, o trecho.
+    fn decode(media: &Media) -> Result<BoxedSource> {
+        formats::open(media)
     }
 
     /// Coloca a faixa no fim da fila do deck, seguida do aviso de término.
-    fn append(&mut self, deck: usize, path: &Path, gain_db: Option<f32>) -> Result<Item> {
-        let decoder = Self::decode(path)?;
+    fn append(&mut self, deck: usize, media: &Media, gain_db: Option<f32>) -> Result<Item> {
+        let decoder = Self::decode(media)?;
         let duration = decoder.total_duration().filter(|d| !d.is_zero());
         let generation = self.next_generation;
         self.next_generation += 1;
@@ -389,9 +378,10 @@ impl AudioEngine {
     }
 
     /// Carrega e começa a tocar um arquivo (troca seca: limpa os dois decks).
-    pub fn load(&mut self, path: &Path, start: Duration, paused: bool, gain_db: Option<f32>) -> Result<()> {
+    pub fn load(&mut self, media: impl Into<Media>, start: Duration, paused: bool, gain_db: Option<f32>) -> Result<()> {
+        let media = &media.into();
         // Decodifica antes de parar o que está tocando: se o arquivo falhar, nada muda.
-        let format = source_format(&Self::decode(path)?);
+        let format = source_format(&Self::decode(media)?);
         self.track_format = Some(format);
         // Bit-perfect: reabre o stream na taxa nativa da faixa (sem reamostragem).
         if self.bit_perfect && self.opened_for != Some(format) {
@@ -408,7 +398,7 @@ impl AudioEngine {
         self.cancel_queued();
         self.analyzer.clear();
         let deck = self.active;
-        let item = self.append(deck, path, gain_db)?;
+        let item = self.append(deck, media, gain_db)?;
         self.current = Some(item);
         let player = &self.decks[deck].player;
         player.set_volume(self.player_volume());
@@ -427,15 +417,16 @@ impl AudioEngine {
     /// Enfileira a próxima faixa no deck ativo para tocar sem nenhuma pausa.
     /// `false` quando não dá para emendar: no modo bit-perfect, uma faixa com outra taxa precisa
     /// reabrir o stream, então a troca acontece normalmente no fim (com `load`).
-    pub fn queue_gapless(&mut self, path: &Path, gain_db: Option<f32>) -> Result<bool> {
+    pub fn queue_gapless(&mut self, media: impl Into<Media>, gain_db: Option<f32>) -> Result<bool> {
+        let media = &media.into();
         if self.current.is_none() || self.queued.is_some() {
             return Ok(true);
         }
-        if self.bit_perfect && Some(source_format(&Self::decode(path)?)) != self.track_format {
+        if self.bit_perfect && Some(source_format(&Self::decode(media)?)) != self.track_format {
             return Ok(false);
         }
         let deck = self.active;
-        self.queued = Some(self.append(deck, path, gain_db)?);
+        self.queued = Some(self.append(deck, media, gain_db)?);
         Ok(true)
     }
 
@@ -444,15 +435,16 @@ impl AudioEngine {
     }
 
     /// Começa a próxima faixa no outro deck, fazendo o crossfade em `secs` segundos.
-    pub fn crossfade_to(&mut self, path: &Path, secs: f32, gain_db: Option<f32>) -> Result<()> {
+    pub fn crossfade_to(&mut self, media: impl Into<Media>, secs: f32, gain_db: Option<f32>) -> Result<()> {
+        let media = media.into();
         if self.decks.len() < 2 || self.bit_perfect {
-            return self.load(path, Duration::ZERO, false, gain_db);
+            return self.load(media, Duration::ZERO, false, gain_db);
         }
         let old = self.active;
         let new = 1 - old;
         self.reset_deck(new);
         self.decks[new].fader.set(0.0);
-        let item = self.append(new, path, gain_db)?;
+        let item = self.append(new, &media, gain_db)?;
         let incoming = &self.decks[new];
         incoming.player.set_volume(self.player_volume());
         incoming.player.set_speed(self.player_speed());

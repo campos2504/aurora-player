@@ -124,8 +124,8 @@ impl Aurora {
         if let Some((idx, counted)) = resume {
             if self.is_casting() {
                 // Transmitindo, o motor local só guarda a faixa pausada.
-                if let Some(path) = self.track(idx).map(|t| t.path.clone()) {
-                    let _ = self.engine.load(&path, pos, true, self.gain_for(idx));
+                if let Some(media) = self.track(idx).map(|t| t.media()) {
+                    let _ = self.engine.load(media, pos, true, self.gain_for(idx));
                 }
             } else {
                 self.start_track(idx, pos, !playing, cx);
