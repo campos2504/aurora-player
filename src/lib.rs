@@ -12,6 +12,7 @@ pub mod media;
 pub mod online;
 pub mod paths;
 pub mod queue;
+pub mod scrobble;
 pub mod state;
 pub mod ui;
 

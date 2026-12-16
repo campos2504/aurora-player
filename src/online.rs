@@ -25,7 +25,7 @@ pub fn user_agent() -> String {
     format!("Aurora/{} (https://github.com/pcmiranda/aurora-player)", env!("CARGO_PKG_VERSION"))
 }
 
-fn agent() -> &'static ureq::Agent {
+pub(crate) fn agent() -> &'static ureq::Agent {
     static AGENT: OnceLock<ureq::Agent> = OnceLock::new();
     AGENT.get_or_init(|| {
         // ring compila sem CMake/NASM em todos os sistemas; a falta de troca de chaves pós-quântica

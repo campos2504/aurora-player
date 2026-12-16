@@ -8,6 +8,7 @@ mod online;
 mod overlays;
 mod pages;
 mod player_bar;
+mod scrobble_settings;
 pub mod selection;
 pub mod theme;
 mod view;
@@ -272,6 +273,7 @@ pub struct Aurora {
     pub sleep: Option<SleepTimer>,
     pub toast: Option<(String, Instant)>,
     pub cast: crate::cast::CastState,
+    pub scrobble: scrobble_settings::ScrobbleState,
 
     pub accent: Hsla,
     pub target_accent: Hsla,
@@ -364,6 +366,7 @@ impl Aurora {
             sleep: None,
             toast: None,
             cast: Default::default(),
+            scrobble: Default::default(),
             accent,
             target_accent: accent,
             window_title: String::new(),
@@ -401,6 +404,7 @@ impl Aurora {
             app.start_scan(cx);
         }
         app.start_analysis(cx);
+        app.scrobble_init(cx);
         app
     }
 
@@ -651,6 +655,7 @@ impl Aurora {
     fn became_current(&mut self, idx: usize, start: Duration, playing: bool, cx: &mut Context<Self>) {
         let Some(track) = self.library.tracks.get(idx).cloned() else { return };
         self.now = Some(NowPlaying { track: idx, counted: false });
+        self.scrobble_track_started(idx);
         if self.st.dynamic_accent {
             self.target_accent = accent_from_rgb(track.accent);
         }
@@ -1623,6 +1628,7 @@ impl Aurora {
         }
 
         let playing = self.is_playing();
+        self.scrobble_tick(playing, cx);
         if playing {
             let pos = self.position_ms();
             let duration = self.current_track().map_or(0, |t| t.duration_ms);
