@@ -5,7 +5,6 @@ use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-use std::time::UNIX_EPOCH;
 
 use lofty::prelude::*;
 use serde::{Deserialize, Serialize};
@@ -21,9 +20,7 @@ pub const AUDIO_EXTENSIONS: &[&str] = &[
 ];
 
 pub fn is_audio(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| AUDIO_EXTENSIONS.contains(&e.to_ascii_lowercase().as_str()))
+    crate::formats::extension(path).is_some_and(|e| AUDIO_EXTENSIONS.contains(&e.as_str()))
 }
 
 #[derive(Clone, Debug, Serialize, Deserialize, Default)]
@@ -437,18 +434,14 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
     let covers_dir = paths::covers_dir();
     // Na primeira importação a data de entrada vem do arquivo; depois, é o momento em que apareceu.
     let initial = previous.is_empty();
-    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = crate::clock::now_secs();
     let mut cover_cache: HashMap<PathBuf, Option<(PathBuf, Option<u32>)>> = HashMap::new();
     let mut out = Vec::with_capacity(files.len());
     for path in files {
         if progress.cancel.load(Ordering::Relaxed) {
             break;
         }
-        let modified = fs::metadata(&path)
-            .and_then(|m| m.modified())
-            .ok()
-            .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-            .map_or(0, |d| d.as_secs());
+        let modified = crate::fsutil::mtime_secs(&path);
         // Arquivo dividido por CUE: entram as faixas virtuais no lugar do arquivo inteiro.
         if let Some(tracks) = cues.expand(&path, modified, previous.get(&path), || {
             read_track(&path, modified, &covers_dir, &mut cover_cache)
@@ -579,7 +572,8 @@ fn find_folder_cover(dir: &Path) -> Option<(PathBuf, Option<u32>)> {
     Some((best, accent))
 }
 
-fn parse_gain(s: &str) -> Option<f32> {
+/// Ganho ReplayGain escrito como texto ("-6.5 dB").
+pub(crate) fn parse_gain(s: &str) -> Option<f32> {
     s.trim().trim_end_matches("dB").trim_end_matches("db").trim().parse().ok()
 }
 
@@ -745,7 +739,7 @@ mod tests {
         let b = second.iter().find(|t| t.path.ends_with("b.mp3")).unwrap();
         assert_eq!(a.added, 1_000);
         // Faixa nova numa biblioteca existente: entra com a hora atual.
-        let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).unwrap().as_secs();
+        let now = crate::clock::now_secs();
         assert!(b.added + 60 >= now);
 
         // Caches antigos (sem `added`) ganham a data de modificação.

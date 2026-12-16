@@ -77,21 +77,7 @@ impl<S: Source> Iterator for DspSource<S> {
 }
 
 impl<S: Source> Source for DspSource<S> {
-    fn current_span_len(&self) -> Option<usize> {
-        self.inner.current_span_len()
-    }
-
-    fn channels(&self) -> ChannelCount {
-        self.inner.channels()
-    }
-
-    fn sample_rate(&self) -> SampleRate {
-        self.inner.sample_rate()
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        self.inner.total_duration()
-    }
+    formats::delegate_source!(inner: current_span_len, channels, sample_rate, total_duration);
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
         let result = self.inner.try_seek(pos);

@@ -10,9 +10,9 @@
 
 use std::collections::BTreeMap;
 use std::fs;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
-use crate::paths;
+use crate::{fsutil, paths};
 
 const SERVICE: &str = "aurora-player";
 
@@ -68,7 +68,7 @@ impl FileStore {
     }
 
     fn read(&self) -> BTreeMap<String, String> {
-        fs::read(&self.path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default()
+        fsutil::load_json_or_default(&self.path).0
     }
 
     pub fn get(&self, name: &str) -> Option<String> {
@@ -86,29 +86,10 @@ impl FileStore {
             return;
         }
         let json = serde_json::to_vec_pretty(&all).unwrap_or_default();
-        if let Err(err) = write_private(&self.path, &json) {
+        if let Err(err) = fsutil::write_atomic_private(&self.path, &json) {
             log::error!("falha ao gravar {}: {err}", self.path.display());
         }
     }
-}
-
-fn write_private(path: &Path, data: &[u8]) -> std::io::Result<()> {
-    let tmp = path.with_extension("tmp");
-    let _ = fs::remove_file(&tmp);
-    let mut opts = fs::OpenOptions::new();
-    opts.write(true).create_new(true);
-    #[cfg(unix)]
-    {
-        use std::os::unix::fs::OpenOptionsExt;
-        opts.mode(0o600);
-    }
-    {
-        use std::io::Write;
-        let mut f = opts.open(&tmp)?;
-        f.write_all(data)?;
-        f.sync_all()?;
-    }
-    fs::rename(&tmp, path)
 }
 
 #[cfg(test)]

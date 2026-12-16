@@ -328,7 +328,7 @@ impl Aurora {
             for (path, edit, attempts) in jobs {
                 let r = tagedit::write_tags(&path, &edit);
                 if r.is_ok() {
-                    upserts.push(read_track(&path, crate::watch::mtime(&path), &covers, &mut folder_covers));
+                    upserts.push(read_track(&path, crate::fsutil::mtime_secs(&path), &covers, &mut folder_covers));
                 }
                 results.push((path, edit, attempts, r));
             }
@@ -520,7 +520,7 @@ impl Aurora {
         let Some(ed) = &mut self.tags.editor else { return };
         ed.cover.busy = true;
         ed.status = Some("Baixando a capa…".into());
-        let task = cx.background_executor().spawn(async move { tagedit::download_cover(&url) });
+        let task = cx.background_executor().spawn(async move { crate::online::download_image(&url) });
         cx.spawn(async move |this, cx| {
             let bytes = task.await;
             let _ = this.update(cx, |app, cx| match bytes {

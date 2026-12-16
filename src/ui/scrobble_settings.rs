@@ -316,18 +316,11 @@ impl Aurora {
                 app.scrobble.lb_checking = false;
                 match result {
                     Ok(Some(user)) => {
-                        let stored = token.clone();
-                        cx.background_executor()
-                            .spawn(async move { secrets::set(secrets::LISTENBRAINZ_TOKEN, Some(&stored)) })
-                            .detach();
+                        store_secret(secrets::LISTENBRAINZ_TOKEN, Some(token.clone()), cx);
                         app.scrobble.lb_token = Some(token);
-                        app.scrobble.needs_reconnect[0] = false;
-                        app.scrobble.last_error[0] = None;
-                        app.notify_toast(format!("ListenBrainz conectado como {user}"));
-                        app.st.scrobble.listenbrainz_user = Some(user);
                         app.scrobble.lb_input = None;
-                        app.mark_dirty();
-                        app.scrobble_pump(cx);
+                        app.st.scrobble.listenbrainz_user = Some(user.clone());
+                        app.scrobble_connected(Service::ListenBrainz, &user, cx);
                     }
                     Ok(None) => app.notify_toast("Token do ListenBrainz inválido"),
                     Err(err) => app.notify_toast(format!("Sem conexão com o ListenBrainz: {err}")),
@@ -339,15 +332,31 @@ impl Aurora {
     }
 
     fn listenbrainz_disconnect(&mut self, cx: &mut Context<Self>) {
-        let s = &mut self.scrobble;
-        s.lb_token = None;
-        s.needs_reconnect[0] = false;
-        s.last_error[0] = None;
-        s.queue.clear(Service::ListenBrainz);
-        s.queue.save();
+        self.scrobble.lb_token = None;
         self.st.scrobble.listenbrainz_user = None;
+        self.scrobble_disconnected(Service::ListenBrainz);
+        store_secret(secrets::LISTENBRAINZ_TOKEN, None, cx);
+    }
+
+    /// Conta conectada: limpa os erros do serviço, avisa e envia o que estava pendente.
+    fn scrobble_connected(&mut self, service: Service, user: &str, cx: &mut Context<Self>) {
+        let i = slot(service);
+        self.scrobble.needs_reconnect[i] = false;
+        self.scrobble.last_error[i] = None;
+        self.notify_toast(format!("{} conectado como {user}", service.name()));
         self.mark_dirty();
-        cx.background_executor().spawn(async { secrets::set(secrets::LISTENBRAINZ_TOKEN, None) }).detach();
+        self.scrobble_pump(cx);
+    }
+
+    /// Conta desconectada: limpa os erros e descarta a fila pendente do serviço.
+    fn scrobble_disconnected(&mut self, service: Service) {
+        let i = slot(service);
+        let s = &mut self.scrobble;
+        s.needs_reconnect[i] = false;
+        s.last_error[i] = None;
+        s.queue.clear(service);
+        s.queue.save();
+        self.mark_dirty();
     }
 
     // ───────────────────────────── Last.fm ─────────────────────────────
@@ -391,19 +400,11 @@ impl Aurora {
                 app.scrobble.lfm_busy = false;
                 match result {
                     Ok((user, sk)) => {
-                        let stored = sk.clone();
-                        cx.background_executor()
-                            .spawn(async move { secrets::set(secrets::LASTFM_SESSION, Some(&stored)) })
-                            .detach();
-                        let s = &mut app.scrobble;
-                        s.lfm_session = Some(sk);
-                        s.lfm_token = None;
-                        s.needs_reconnect[1] = false;
-                        s.last_error[1] = None;
-                        app.notify_toast(format!("Last.fm conectado como {user}"));
-                        app.st.scrobble.lastfm_user = Some(user);
-                        app.mark_dirty();
-                        app.scrobble_pump(cx);
+                        store_secret(secrets::LASTFM_SESSION, Some(sk.clone()), cx);
+                        app.scrobble.lfm_session = Some(sk);
+                        app.scrobble.lfm_token = None;
+                        app.st.scrobble.lastfm_user = Some(user.clone());
+                        app.scrobble_connected(Service::LastFm, &user, cx);
                     }
                     Err(SendError::Rejected(_)) => app.notify_toast(
                         "O Last.fm ainda não recebeu a autorização. Autorize no navegador e tente de novo.",
@@ -421,16 +422,11 @@ impl Aurora {
     }
 
     fn lastfm_disconnect(&mut self, cx: &mut Context<Self>) {
-        let s = &mut self.scrobble;
-        s.lfm_session = None;
-        s.lfm_token = None;
-        s.needs_reconnect[1] = false;
-        s.last_error[1] = None;
-        s.queue.clear(Service::LastFm);
-        s.queue.save();
+        self.scrobble.lfm_session = None;
+        self.scrobble.lfm_token = None;
         self.st.scrobble.lastfm_user = None;
-        self.mark_dirty();
-        cx.background_executor().spawn(async { secrets::set(secrets::LASTFM_SESSION, None) }).detach();
+        self.scrobble_disconnected(Service::LastFm);
+        store_secret(secrets::LASTFM_SESSION, None, cx);
     }
 
     fn lastfm_save_key(&mut self, cx: &mut Context<Self>) {
@@ -446,7 +442,7 @@ impl Aurora {
         self.st.scrobble.lastfm_api_key = key;
         let stored = (!secret.is_empty()).then(|| secret.clone());
         self.scrobble.lfm_custom_secret = stored.clone();
-        cx.background_executor().spawn(async move { secrets::set(secrets::LASTFM_SECRET, stored.as_deref()) }).detach();
+        store_secret(secrets::LASTFM_SECRET, stored, cx);
         self.scrobble.lfm_key_input = None;
         self.scrobble.lfm_secret_input = None;
         self.mark_dirty();
@@ -705,4 +701,9 @@ fn connected_row(
             cx.notify()
         })),
     )
+}
+
+/// Grava (ou apaga) um segredo em segundo plano: o cofre do sistema pode bloquear.
+fn store_secret(name: &'static str, value: Option<String>, cx: &mut Context<Aurora>) {
+    cx.background_executor().spawn(async move { secrets::set(name, value.as_deref()) }).detach();
 }

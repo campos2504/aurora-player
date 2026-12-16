@@ -2,7 +2,6 @@
 //! Envia sempre dos mais antigos para os mais novos; em falha de rede espera cada vez mais
 //! (30 s, 1 min, 2 min… até 1 h) antes de tentar de novo.
 
-use std::fs;
 use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
@@ -65,7 +64,8 @@ impl Default for ScrobbleQueue {
 
 impl ScrobbleQueue {
     pub fn load_from(path: PathBuf) -> Self {
-        let pending = fs::read(&path).ok().and_then(|d| serde_json::from_slice(&d).ok()).unwrap_or_default();
+        // Ilegível: a fila pendente é guardada ao lado em vez de sumir na próxima gravação.
+        let (pending, _) = fsutil::load_json_or_default(&path);
         Self { path, pending, retry: Default::default() }
     }
 
@@ -157,6 +157,7 @@ impl ScrobbleQueue {
 mod tests {
     use super::*;
     use crate::scrobble::TrackInfo;
+    use std::fs;
 
     fn item(n: u64) -> Scrobble {
         Scrobble {
@@ -203,7 +204,8 @@ mod tests {
         let path = temp_file("corrupt");
         assert_eq!(ScrobbleQueue::load_from(path.clone()).total(), 0);
         fs::write(&path, b"{nope").unwrap();
-        assert_eq!(ScrobbleQueue::load_from(path).total(), 0);
+        assert_eq!(ScrobbleQueue::load_from(path.clone()).total(), 0);
+        assert!(!path.exists(), "o arquivo ilegível é guardado ao lado, não sobrescrito");
     }
 
     #[test]

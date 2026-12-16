@@ -3,6 +3,7 @@
 pub mod assets;
 pub mod audio;
 pub mod cast;
+pub mod clock;
 pub mod dsp;
 pub mod folders;
 pub mod formats;

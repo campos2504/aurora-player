@@ -17,8 +17,8 @@ use std::collections::{HashMap, HashSet};
 use std::ffi::OsString;
 use std::fs;
 use std::path::{Path, PathBuf};
-use std::time::UNIX_EPOCH;
 
+use crate::fsutil::mtime_secs;
 use crate::library::{self, Track};
 
 /// Quadros de CD por segundo (unidade dos tempos `mm:ss:ff`).
@@ -114,10 +114,6 @@ fn parse_time(s: &str) -> Option<u64> {
     (parts.next().is_none() && sec < 60 && f < FRAMES_PER_SECOND).then_some((m * 60 + sec) * FRAMES_PER_SECOND + f)
 }
 
-fn parse_gain(s: &str) -> Option<f32> {
-    s.trim().trim_end_matches("dB").trim_end_matches("db").trim().parse().ok()
-}
-
 pub fn parse(text: &str) -> CueSheet {
     let mut sheet = CueSheet::default();
     let mut file = String::new();
@@ -179,11 +175,13 @@ pub fn parse(text: &str) -> CueSheet {
                 match key.to_ascii_uppercase().as_str() {
                     "GENRE" if !in_track => sheet.genre = value,
                     "DATE" if !in_track => sheet.year = value.get(..4).and_then(|y| y.parse().ok()),
-                    "DISCNUMBER" if !in_track => sheet.disc = value.split('/').next().and_then(|d| d.trim().parse().ok()),
-                    "REPLAYGAIN_ALBUM_GAIN" => sheet.album_gain = parse_gain(&value),
+                    "DISCNUMBER" if !in_track => {
+                        sheet.disc = value.split('/').next().and_then(|d| d.trim().parse().ok())
+                    }
+                    "REPLAYGAIN_ALBUM_GAIN" => sheet.album_gain = library::parse_gain(&value),
                     "REPLAYGAIN_TRACK_GAIN" => {
                         if let Some(t) = current.as_mut() {
-                            t.gain = parse_gain(&value);
+                            t.gain = library::parse_gain(&value);
                         }
                     }
                     _ => {}
@@ -257,14 +255,6 @@ pub fn build_tracks(base: &Track, sheet: &CueSheet, tracks: &[CueTrack], audio: 
         .collect()
 }
 
-fn mtime(path: &Path) -> u64 {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
-}
-
 /// Acha o arquivo de áudio citado num FILE: o caminho exato, o mesmo nome sem diferenciar
 /// maiúsculas ou o mesmo nome com outra extensão (CUE gerado para .wav e áudio em .flac).
 fn resolve(dir: &Path, name: &str, audio: &HashSet<&Path>) -> Option<PathBuf> {
@@ -277,7 +267,8 @@ fn resolve(dir: &Path, name: &str, audio: &HashSet<&Path>) -> Option<PathBuf> {
     let file_name = wanted.file_name()?.to_str()?.to_lowercase();
     let stem = wanted.file_stem()?.to_str()?.to_lowercase();
     let candidates: Vec<&Path> = audio.iter().copied().filter(|p| p.parent() == Some(dir)).collect();
-    let lower = |p: &Path, f: fn(&Path) -> Option<&std::ffi::OsStr>| f(p).and_then(|s| s.to_str()).map(str::to_lowercase);
+    let lower =
+        |p: &Path, f: fn(&Path) -> Option<&std::ffi::OsStr>| f(p).and_then(|s| s.to_str()).map(str::to_lowercase);
     candidates
         .iter()
         .find(|p| lower(p, Path::file_name).as_deref() == Some(file_name.as_str()))
@@ -301,7 +292,7 @@ impl CueIndex {
             let Ok(bytes) = fs::read(cue) else { continue };
             let sheet = parse(&decode_text(&bytes));
             let Some(dir) = cue.parent() else { continue };
-            let cue_mtime = mtime(cue);
+            let cue_mtime = mtime_secs(cue);
             let mut by_file: Vec<(String, Vec<CueTrack>)> = Vec::new();
             for t in &sheet.tracks {
                 match by_file.iter_mut().find(|(f, _)| *f == t.file) {
@@ -350,7 +341,7 @@ impl CueIndex {
             return Some(prev.clone());
         }
         if external.is_none() {
-            let is_flac = path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("flac"));
+            let is_flac = super::extension(path).as_deref() == Some("flac");
             if !is_flac || previous_whole.is_some_and(|t| t.modified == modified) {
                 return None;
             }

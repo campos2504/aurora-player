@@ -2,7 +2,6 @@
 
 use std::collections::{HashMap, HashSet};
 use std::path::{Path, PathBuf};
-use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 
@@ -428,9 +427,7 @@ fn shuffle_key(seed: u64, path: &Path) -> u64 {
     h
 }
 
-pub fn now_secs() -> u64 {
-    SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs())
-}
+pub use crate::clock::now_secs;
 
 /// Data no formato dd/mm/aaaa (UTC), sem depender de bibliotecas de calendário.
 pub fn format_date(secs: u64) -> String {

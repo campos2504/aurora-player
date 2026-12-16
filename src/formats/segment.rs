@@ -7,8 +7,8 @@
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
+use rodio::Source;
 use rodio::source::SeekError;
-use rodio::{ChannelCount, SampleRate, Source};
 
 pub struct Segment<S: Source> {
     inner: S,
@@ -89,13 +89,7 @@ impl<S: Source> Source for Segment<S> {
         }
     }
 
-    fn channels(&self) -> ChannelCount {
-        self.inner.channels()
-    }
-
-    fn sample_rate(&self) -> SampleRate {
-        self.inner.sample_rate()
-    }
+    super::delegate_source!(inner: channels, sample_rate);
 
     fn total_duration(&self) -> Option<Duration> {
         match self.end {
