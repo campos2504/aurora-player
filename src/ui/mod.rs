@@ -951,6 +951,8 @@ impl Aurora {
     // ───────────────────────────── fila ─────────────────────────────
 
     pub fn add_to_queue(&mut self, tracks: Vec<usize>, next: bool) {
+        let len = self.library.tracks.len();
+        let tracks: Vec<usize> = tracks.into_iter().filter(|&i| i < len).collect();
         let n = tracks.len();
         if self.page == Page::Queue {
             self.selection.clear();
@@ -1373,15 +1375,37 @@ impl Aurora {
         self.selection.clear();
         let now = self.now.take().and_then(|n| map(n.track).map(|t| NowPlaying { track: t, counted: n.counted }));
         self.now = now;
-        // Páginas de álbum/artista/gênero apontam para índices que mudaram.
-        let reset = |p: Page| match p {
-            Page::Album(_) => Page::Albums,
-            Page::Artist(_) => Page::Artists,
-            Page::Genre(_) => Page::Genres,
+        // Tudo o que ainda guarda índices da biblioteca antiga precisa ser remapeado ou descartado.
+        self.menu = None;
+        if let Some(Modal { kind: ModalKind::NewPlaylist { tracks }, .. }) = &mut self.modal {
+            *tracks = tracks.iter().filter_map(|&i| map(i)).collect();
+        }
+        self.transition = match self.transition {
+            Some(Transition::Gapless(i)) => map(i).map(Transition::Gapless).or(Some(Transition::Failed)),
+            other => other,
+        };
+        // Páginas de álbum/artista/gênero: reencontra o mesmo item pelo nome na biblioteca nova.
+        let old_lib = &self.library;
+        let remap_page = |p: Page| match p {
+            Page::Album(i) => old_lib
+                .albums
+                .get(i)
+                .and_then(|a| lib.albums.iter().position(|b| b.title == a.title && b.artist == a.artist))
+                .map_or(Page::Albums, Page::Album),
+            Page::Artist(i) => old_lib
+                .artists
+                .get(i)
+                .and_then(|a| lib.artists.iter().position(|b| b.name == a.name))
+                .map_or(Page::Artists, Page::Artist),
+            Page::Genre(i) => old_lib
+                .genres
+                .get(i)
+                .and_then(|g| lib.genres.iter().position(|b| b.name == g.name))
+                .map_or(Page::Genres, Page::Genre),
             p => p,
         };
-        self.page = reset(self.page);
-        self.history = self.history.iter().map(|&p| reset(p)).collect();
+        self.page = remap_page(self.page);
+        self.history = self.history.iter().map(|&p| remap_page(p)).collect();
         let n = lib.tracks.len();
         self.library = lib;
         self.online_library_replaced(cx);
