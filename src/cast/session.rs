@@ -270,6 +270,9 @@ struct Worker {
     duration_ms: Option<u64>,
     /// Um `Load` foi enviado e o receptor ainda não confirmou a mídia nova.
     awaiting_load: bool,
+    /// `contentId` e `requestId` do último LOAD: identificam o status da mídia nova.
+    load_url: String,
+    load_request: u64,
     load_seq: u64,
     /// `load_seq` cujo evento final (`Finished`/`Failed`) já foi enviado.
     reported_seq: u64,
@@ -321,6 +324,8 @@ impl Worker {
             media_session: None,
             duration_ms: None,
             awaiting_load: false,
+            load_url: String::new(),
+            load_request: 0,
             load_seq: 0,
             reported_seq: 0,
             pending: Vec::new(),
@@ -415,7 +420,9 @@ impl Worker {
                 self.awaiting_load = true;
                 self.duration_ms = req.duration_secs.map(|d| (d * 1000.0) as u64);
                 self.pending.clear();
+                self.load_url = req.url.clone();
                 self.conn.request(&transport, NS_MEDIA, payload)?;
+                self.load_request = self.conn.request_id;
             }
             Command::Play | Command::Pause | Command::Seek(_) => {
                 let Some(msid) = self.media_session.filter(|_| !self.awaiting_load) else {
@@ -473,7 +480,7 @@ impl Worker {
                 "MEDIA_STATUS" => {
                     let entries = v["status"].as_array().cloned().unwrap_or_default();
                     if let Some(entry) = entries.first() {
-                        self.media_status(entry, events)?;
+                        self.media_status(entry, v["requestId"].as_u64().unwrap_or(0), events)?;
                     }
                 }
                 "LOAD_FAILED" => {
@@ -491,7 +498,7 @@ impl Worker {
         Ok(())
     }
 
-    fn media_status(&mut self, entry: &Value, events: &Sender<Event>) -> Result<()> {
+    fn media_status(&mut self, entry: &Value, request_id: u64, events: &Sender<Event>) -> Result<()> {
         let msid = entry["mediaSessionId"].as_i64();
         let state = match entry["playerState"].as_str().unwrap_or("IDLE") {
             "PLAYING" => PlayerState::Playing,
@@ -502,11 +509,25 @@ impl Worker {
         let idle_reason = entry["idleReason"].as_str().unwrap_or("");
 
         if self.awaiting_load {
+            // Uma resposta a um GET_STATUS enviado antes do LOAD ainda descreve a mídia anterior:
+            // adotá-la prenderia a sessão no `mediaSessionId` antigo e o `Finished` nunca viria.
+            // Só vale o status que responde ao LOAD, que traz a URL nova (token único) ou,
+            // sem `media`, um `mediaSessionId` diferente do anterior.
+            let content = entry["media"]["contentId"].as_str();
+            let for_load = (self.load_request != 0 && request_id == self.load_request)
+                || match content {
+                    Some(url) => url == self.load_url,
+                    None => msid.is_some() && msid != self.media_session,
+                };
+            let stale = !for_load && (content.is_some() || (msid.is_some() && msid == self.media_session));
             if state == PlayerState::Idle {
-                if idle_reason == "ERROR" {
+                if idle_reason == "ERROR" && !stale {
                     self.fail_load(events, "o Chromecast não conseguiu tocar a faixa");
                 }
                 // Senão é o fim da mídia anterior (INTERRUPTED/FINISHED): ignora.
+                return Ok(());
+            }
+            if !for_load {
                 return Ok(());
             }
             self.awaiting_load = false;
@@ -682,6 +703,73 @@ mod tests {
         drop(link.commands);
         device.join().unwrap();
         assert!(matches!(link.events.recv_timeout(Duration::from_secs(5)), Ok(Event::Disconnected(None))));
+    }
+
+    /// Status atrasado da mídia anterior (resposta a um GET_STATUS de antes do LOAD) não pode
+    /// ser adotado como a mídia nova: senão a fila para de avançar.
+    #[test]
+    fn stale_status_after_load_does_not_stall_queue() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let addr = listener.local_addr().unwrap();
+        let (step_tx, step_rx) = mpsc::channel::<()>();
+        let device = std::thread::spawn(move || {
+            let (stream, _) = listener.accept().unwrap();
+            stream.set_read_timeout(Some(Duration::from_millis(50))).unwrap();
+            let mut d = FakeDevice { stream, reader: FrameReader::default() };
+            d.expect("CONNECT");
+            d.expect("LAUNCH");
+            d.send(RECEIVER_ID, NS_RECEIVER, json!({"type": "RECEIVER_STATUS", "status": {
+                "applications": [{"appId": DEFAULT_MEDIA_RECEIVER, "sessionId": "s1", "transportId": "t1"}]}}));
+            d.expect("CONNECT");
+
+            // Primeira faixa: reconhecida pela URL.
+            let (_, v) = d.expect("LOAD");
+            assert_eq!(v["media"]["contentId"], "http://x/1");
+            d.media_status(json!({"mediaSessionId": 1, "playerState": "PLAYING",
+                "media": {"contentId": "http://x/1"}}));
+            step_tx.send(()).unwrap();
+
+            // Segunda faixa: o status velho (mídia 1) chega depois do LOAD; a resposta ao LOAD
+            // vem sem `media`, identificada pelo `requestId`.
+            let (_, v) = d.expect("LOAD");
+            assert_eq!(v["media"]["contentId"], "http://x/2");
+            let load_id = v["requestId"].as_u64().unwrap();
+            d.media_status(json!({"mediaSessionId": 1, "playerState": "PLAYING", "currentTime": 200.0,
+                "media": {"contentId": "http://x/1"}}));
+            d.send("t1", NS_MEDIA, json!({"type": "MEDIA_STATUS", "requestId": load_id,
+                "status": [{"mediaSessionId": 2, "playerState": "BUFFERING"}]}));
+            d.media_status(json!({"mediaSessionId": 2, "playerState": "PLAYING"}));
+            d.media_status(json!({"mediaSessionId": 2, "playerState": "IDLE", "idleReason": "FINISHED"}));
+
+            // Terceira faixa: status velho sem `media` (mesmo `mediaSessionId` da anterior).
+            let (_, v) = d.expect("LOAD");
+            assert_eq!(v["media"]["contentId"], "http://x/3");
+            d.media_status(json!({"mediaSessionId": 2, "playerState": "PLAYING"}));
+            d.media_status(json!({"mediaSessionId": 3, "playerState": "PLAYING",
+                "media": {"contentId": "http://x/3"}}));
+            d.media_status(json!({"mediaSessionId": 3, "playerState": "IDLE", "idleReason": "FINISHED"}));
+            d.expect("STOP");
+        });
+
+        let link = spawn_with(move || {
+            let stream = TcpStream::connect(addr)?;
+            stream.set_read_timeout(Some(POLL))?;
+            Ok(Conn::new(stream))
+        });
+        assert_eq!(next_event(&link), Event::Connected);
+        link.commands.send(load(1)).unwrap();
+        step_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+        // Garante que o status da faixa 1 foi processado antes do próximo LOAD.
+        let deadline = Instant::now() + Duration::from_secs(5);
+        while !matches!(link.events.recv_timeout(Duration::from_secs(5)), Ok(Event::Status { .. })) {
+            assert!(Instant::now() < deadline);
+        }
+        link.commands.send(load(2)).unwrap();
+        assert_eq!(next_event(&link), Event::Finished);
+        link.commands.send(load(3)).unwrap();
+        assert_eq!(next_event(&link), Event::Finished);
+        drop(link.commands);
+        device.join().unwrap();
     }
 
     #[test]
