@@ -61,6 +61,8 @@ fn plays_seeks_and_finishes() {
     let path = write_wav("basic", 1.5, 0.3);
     engine.load(&path, Duration::ZERO, false, None).unwrap();
     assert!(engine.is_loaded());
+    let d = engine.current_duration().expect("duração do decodificador");
+    assert!(d.abs_diff(Duration::from_millis(1500)) < Duration::from_millis(20), "{d:?}");
     std::thread::sleep(Duration::from_millis(300));
     assert!(engine.position() > Duration::from_millis(100), "posição não avançou: {:?}", engine.position());
 
@@ -70,6 +72,7 @@ fn plays_seeks_and_finishes() {
 
     assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
     assert!(!engine.is_loaded());
+    assert_eq!(engine.current_duration(), None);
 }
 
 #[test]
@@ -82,6 +85,9 @@ fn gapless_advances_without_ending() {
     assert!(engine.has_queued());
     assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Advanced));
     assert!(engine.is_loaded());
+    assert!(
+        engine.current_duration().is_some_and(|d| d.abs_diff(Duration::from_millis(600)) < Duration::from_millis(20))
+    );
     // A posição recomeça para a faixa nova.
     assert!(engine.position() < Duration::from_millis(400), "{:?}", engine.position());
     assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
@@ -95,6 +101,10 @@ fn crossfade_switches_tracks() {
     engine.load(&a, Duration::ZERO, false, None).unwrap();
     std::thread::sleep(Duration::from_millis(400));
     engine.crossfade_to(&b, 0.5, None).unwrap();
+    // A duração passa a ser a da faixa que entrou.
+    assert!(
+        engine.current_duration().is_some_and(|d| d.abs_diff(Duration::from_millis(1200)) < Duration::from_millis(20))
+    );
     std::thread::sleep(Duration::from_millis(150));
     assert!(engine.is_loaded());
     // A posição agora é a da faixa que entrou.

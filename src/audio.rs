@@ -121,6 +121,8 @@ struct Deck {
 struct Item {
     generation: u64,
     cancelled: Arc<AtomicBool>,
+    /// Duração informada pelo decodificador (mais confiável que a das tags em MP3 VBR).
+    duration: Option<Duration>,
 }
 
 pub struct AudioEngine {
@@ -354,6 +356,7 @@ impl AudioEngine {
     /// Coloca a faixa no fim da fila do deck, seguida do aviso de término.
     fn append(&mut self, deck: usize, path: &Path, gain_db: Option<f32>) -> Result<Item> {
         let decoder = Self::decode(path)?;
+        let duration = decoder.total_duration().filter(|d| !d.is_zero());
         let generation = self.next_generation;
         self.next_generation += 1;
         let cancelled = Arc::new(AtomicBool::new(false));
@@ -373,7 +376,7 @@ impl AudioEngine {
         d.player.append(rodio::source::EmptyCallback::new(Box::new(move || {
             finished.fetch_max(generation, Ordering::AcqRel);
         })));
-        Ok(Item { generation, cancelled })
+        Ok(Item { generation, cancelled, duration })
     }
 
     fn deck(&self) -> Option<&Deck> {
@@ -534,6 +537,11 @@ impl AudioEngine {
         self.cancel_queued();
         self.fading_out = None;
         self.pending = None;
+    }
+
+    /// Duração da faixa atual segundo o decodificador, quando ele sabe.
+    pub fn current_duration(&self) -> Option<Duration> {
+        self.current.as_ref().and_then(|i| i.duration)
     }
 
     pub fn is_loaded(&self) -> bool {

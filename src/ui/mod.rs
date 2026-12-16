@@ -766,7 +766,9 @@ impl Aurora {
             return;
         }
         let Some(now) = self.now.as_ref().map(|n| n.track) else { return };
-        let duration = self.library.tracks.get(now).map_or(0, |t| t.duration_ms);
+        // A duração das tags erra em MP3 VBR sem cabeçalho Xing: prefere a do decodificador.
+        let tagged = self.library.tracks.get(now).map_or(0, |t| t.duration_ms);
+        let duration = self.engine.current_duration().map_or(tagged, |d| d.as_millis() as u64);
         if duration == 0 {
             return;
         }
