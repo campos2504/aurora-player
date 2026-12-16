@@ -31,6 +31,8 @@ pub struct PersistedState {
     pub eq_preamp: f32,
     pub eq_preset: String,
     pub dynamic_accent: bool,
+    /// Buscar letras e capas que faltam na internet (LRCLIB, iTunes, MusicBrainz).
+    pub online_metadata: bool,
     pub playlists: Vec<Playlist>,
     pub favorites: HashSet<PathBuf>,
     pub play_counts: HashMap<PathBuf, u32>,
@@ -55,6 +57,7 @@ impl Default for PersistedState {
             eq_preamp: 0.0,
             eq_preset: "Flat".into(),
             dynamic_accent: true,
+            online_metadata: true,
             playlists: Vec::new(),
             favorites: HashSet::new(),
             play_counts: HashMap::new(),

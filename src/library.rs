@@ -203,6 +203,12 @@ impl Library {
             .collect();
     }
 
+    /// Recalcula álbuns/artistas/gêneros depois de mudar capas, sem reordenar as faixas
+    /// (os índices de faixas e álbuns continuam válidos).
+    pub fn refresh_indexes(&mut self) {
+        self.rebuild_indexes();
+    }
+
     pub fn total_duration_ms(&self) -> u64 {
         self.tracks.iter().map(|t| t.duration_ms).sum()
     }
@@ -217,7 +223,12 @@ impl Library {
     }
 
     pub fn save_cache(&self) {
-        let cache = Cache { version: CACHE_VERSION, tracks: self.tracks.clone() };
+        Self::save_tracks_cache(self.tracks.clone());
+    }
+
+    /// Grava o cache a partir de uma cópia das faixas (para rodar em segundo plano).
+    pub fn save_tracks_cache(tracks: Vec<Track>) {
+        let cache = Cache { version: CACHE_VERSION, tracks };
         if let Ok(json) = serde_json::to_vec(&cache) {
             let path = paths::library_cache();
             let tmp = path.with_extension("tmp");

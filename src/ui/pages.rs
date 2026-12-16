@@ -1048,6 +1048,7 @@ impl Aurora {
             )
             .child(folders)
             .child(playback)
+            .child(self.render_internet_card(theme, cx))
             .child(stats)
             .child(keys)
             .child(div().text_size(px(12.0)).text_color(theme.text_faint).child(format!(
