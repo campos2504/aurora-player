@@ -18,8 +18,8 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Context, FocusHandle, Hsla, KeyBinding, PathPromptOptions, Pixels, Point, Task,
-    UniformListScrollHandle, Window, actions,
+    App, AppContext as _, Context, Entity, FocusHandle, Hsla, KeyBinding, PathPromptOptions, Pixels, Point,
+    Subscription, Task, UniformListScrollHandle, Window, actions,
 };
 
 use crate::audio::AudioEngine;
@@ -30,7 +30,7 @@ use crate::media::{MediaCommand, SystemMedia};
 use crate::queue::Queue;
 use crate::state::{self, PersistedState, Playlist};
 pub use dnd::{DragPreview, DragSource, DraggedTracks};
-use input::{TextInput, key};
+use input::{InputStyle, TextInput, key};
 pub use selection::Selection;
 use theme::{Theme, accent_from_rgb, lerp_hsla};
 use widgets::BoundsSlot;
@@ -196,7 +196,15 @@ pub enum ModalKind {
 
 pub struct Modal {
     pub kind: ModalKind,
-    pub input: TextInput,
+    pub input: Entity<TextInput>,
+    _sub: Subscription,
+}
+
+/// Campo de busca. O texto confirmado fica espelhado em `text` para filtrar sem `cx`.
+pub struct Search {
+    pub text: String,
+    pub input: Entity<TextInput>,
+    _sub: Subscription,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -225,7 +233,7 @@ pub struct Aurora {
 
     pub page: Page,
     pub history: Vec<Page>,
-    pub search: TextInput,
+    pub search: Search,
     pub sort: (SortKey, bool),
     pub rows: Vec<usize>,
     pub grid: Vec<usize>,
@@ -292,6 +300,14 @@ impl Aurora {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let accent = accent_from_rgb(None);
+        let search_input = cx.new(|cx| {
+            TextInput::new("Buscar músicas, artistas, álbuns…", InputStyle::from_theme(&Theme::new(accent)), cx)
+        });
+        let search = Search {
+            text: String::new(),
+            _sub: cx.subscribe_in(&search_input, window, Self::on_search_event),
+            input: search_input,
+        };
         let mut app = Self {
             focus,
             library,
@@ -305,7 +321,7 @@ impl Aurora {
             media_synced: Instant::now(),
             page: Page::Songs,
             history: Vec::new(),
-            search: TextInput::new(cx.focus_handle(), "Buscar músicas, artistas, álbuns…"),
+            search,
             sort: (SortKey::Natural, true),
             rows: Vec::new(),
             grid: Vec::new(),
