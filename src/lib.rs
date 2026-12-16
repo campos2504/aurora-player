@@ -7,6 +7,7 @@ pub mod library;
 pub mod loudness;
 pub mod lyrics;
 pub mod media;
+pub mod online;
 pub mod paths;
 pub mod queue;
 pub mod state;

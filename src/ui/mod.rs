@@ -3,6 +3,7 @@
 mod dnd;
 mod input;
 mod now_playing;
+mod online;
 mod overlays;
 mod pages;
 mod player_bar;
@@ -238,6 +239,7 @@ pub struct Aurora {
     pub lyrics: Option<(PathBuf, Lyrics)>,
     pub lyrics_scroll: UniformListScrollHandle,
     pub last_lyric_line: Option<usize>,
+    pub online: online::OnlineState,
     media: Option<SystemMedia>,
     media_synced: Instant,
 
@@ -331,6 +333,7 @@ impl Aurora {
             lyrics: None,
             lyrics_scroll: UniformListScrollHandle::new(),
             last_lyric_line: None,
+            online: online::OnlineState::load(),
             media: None,
             media_synced: Instant::now(),
             page: Page::Songs,
@@ -448,6 +451,9 @@ impl Aurora {
             self.list_scroll = UniformListScrollHandle::new();
             self.selection.clear();
             self.menu = None;
+            if let Page::Album(a) = page {
+                self.queue_album_cover(a, cx);
+            }
         }
         cx.notify();
     }
@@ -744,6 +750,7 @@ impl Aurora {
             return;
         }
         self.lyrics = None;
+        self.online_track_started(&path, cx);
         let task = cx.background_executor().spawn({
             let path = path.clone();
             async move { lyrics::load(&path) }
@@ -752,7 +759,11 @@ impl Aurora {
             let lyrics = task.await;
             let _ = this.update(cx, |app, cx| {
                 if app.current_track().is_some_and(|t| t.path == path) {
-                    app.lyrics = Some((path, lyrics));
+                    let missing = lyrics.is_empty();
+                    app.lyrics = Some((path.clone(), lyrics));
+                    if missing {
+                        app.fetch_online_lyrics(path, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -1322,6 +1333,7 @@ impl Aurora {
         self.history = self.history.iter().map(|&p| reset(p)).collect();
         let n = lib.tracks.len();
         self.library = lib;
+        self.online_library_replaced(cx);
         self.invalidate_rows();
         self.start_analysis(cx);
         self.notify_toast(format!("Biblioteca atualizada · {}", widgets::plural(n, "faixa", "faixas")));
@@ -1396,7 +1408,7 @@ impl Aurora {
                         app.analysis = Some((done, total));
                         if done % 40 < 4 {
                             let tracks = app.library.tracks.clone();
-                            cx.background_executor().spawn(async move { library::save_tracks_cache(tracks) }).detach();
+                            cx.background_executor().spawn(async move { Library::save_tracks_cache(tracks) }).detach();
                         }
                         true
                     })
@@ -1409,7 +1421,7 @@ impl Aurora {
                 if app.analysis_generation == generation {
                     app.analysis = None;
                     let tracks = app.library.tracks.clone();
-                    cx.background_executor().spawn(async move { library::save_tracks_cache(tracks) }).detach();
+                    cx.background_executor().spawn(async move { Library::save_tracks_cache(tracks) }).detach();
                     cx.notify();
                 }
             });

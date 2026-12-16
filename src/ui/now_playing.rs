@@ -116,10 +116,12 @@ impl Aurora {
                     .when(self.st.eq_enabled, |el| el.child(chip(format!("EQ {}", self.st.eq_preset), theme))),
             );
 
+        let fetching = self.online.lyrics_fetching.as_ref().is_some_and(|p| *p == track.path);
         let lyrics_panel: AnyElement = match &self.lyrics {
-            Some((_, lyrics)) if !lyrics.is_empty() => {
+            Some((path, lyrics)) if !lyrics.is_empty() => {
                 let synced = lyrics.synced();
                 let count = lyrics.lines.len();
+                let from_internet = self.online.lyrics_online.as_ref() == Some(path);
                 div()
                     .flex()
                     .flex_col()
@@ -136,6 +138,16 @@ impl Aurora {
                             .child(icon(Icon::Lyrics, 14.0, theme.text_faint))
                             .child(if synced { "LETRA SINCRONIZADA" } else { "LETRA" }),
                     )
+                    .when(from_internet, |el| {
+                        el.child(
+                            div()
+                                .mt(px(-6.0))
+                                .pb(px(8.0))
+                                .text_size(px(11.0))
+                                .text_color(theme.text_faint)
+                                .child("Letra: LRCLIB"),
+                        )
+                    })
                     .child(
                         uniform_list(
                             "lyrics",
@@ -160,6 +172,8 @@ impl Aurora {
                 .child(icon(Icon::Lyrics, 28.0, theme.text_faint))
                 .child(div().text_size(px(14.0)).child(if self.lyrics.is_none() {
                     "Carregando letra…"
+                } else if fetching {
+                    "Buscando letra…"
                 } else {
                     "Sem letra para esta faixa"
                 }))
