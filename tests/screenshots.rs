@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, Page, Popover, SortKey, bind_keys};
+use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, ModalKind, Page, Popover, SleepTimer, SortKey, bind_keys};
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 
 fn composite(image: &image::RgbaImage) -> image::RgbaImage {
@@ -256,9 +256,146 @@ fn main() {
     let image = cx.capture_screenshot(window.into()).unwrap();
     composite(&image).save(dir.join("24-smart-dropdown.png")).unwrap();
 
+    extra_shots(&mut cx, window.into(), &dir);
+
     // Ponta a ponta (altera os arquivos de música!): `AURORA_E2E_TAGS=1`.
     if std::env::var_os("AURORA_E2E_TAGS").is_some() {
         e2e_tags_and_watch(&mut cx, window.into(), &dir);
+    }
+}
+
+fn capture(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: &std::path::Path, name: &str) {
+    cx.run_until_parked();
+    std::thread::sleep(std::time::Duration::from_millis(300));
+    cx.run_until_parked();
+    let image = cx.capture_screenshot(window).unwrap();
+    composite(&image).save(dir.join(format!("{name}.png"))).unwrap();
+}
+
+/// Estado comum antes de cada captura extra: sem menus, seleção, avisos nem editores.
+fn shot(
+    cx: &mut HeadlessAppContext,
+    window: gpui::AnyWindowHandle,
+    dir: &std::path::Path,
+    name: &str,
+    setup: impl FnOnce(&mut Aurora, &mut gpui::Window, &mut gpui::Context<Aurora>),
+) {
+    cx.update_window(window, |view, window, cx| {
+        view.downcast::<Aurora>().unwrap().update(cx, |app, cx| {
+            app.popover = None;
+            app.menu = None;
+            app.modal = None;
+            app.smart.confirm_delete = None;
+            app.close_smart_editor(window, cx);
+            app.selection.clear();
+            app.sort = (SortKey::Natural, true);
+            setup(app, window, cx);
+            app.toast = None;
+            app.invalidate_rows();
+            app.refresh_rows();
+            cx.notify();
+        })
+    })
+    .unwrap();
+    capture(cx, window, dir, name);
+}
+
+/// Mais telas para comparar antes/depois de mudanças internas (popovers, páginas, diálogos, ajustes).
+fn extra_shots(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle, dir: &std::path::Path) {
+    use gpui::{Modifiers, PlatformInput, ScrollDelta, ScrollWheelEvent, point};
+
+    for (name, popover) in [
+        ("30-popover-speed", Popover::Speed),
+        ("31-popover-sleep", Popover::Sleep),
+        ("32-popover-cast", Popover::Cast),
+        ("33-popover-output", Popover::Output),
+    ] {
+        shot(cx, window, dir, name, |app, _, _| {
+            app.page = Page::Songs;
+            app.popover = Some(popover);
+        });
+    }
+    shot(cx, window, dir, "34-sleep-badge", |app, _, _| {
+        app.page = Page::Songs;
+        app.sleep = Some(SleepTimer::EndOfTrack);
+    });
+    for (name, page) in [
+        ("35-artists", Page::Artists),
+        ("36-genres", Page::Genres),
+        ("37-artist", Page::Artist(0)),
+        ("38-genre", Page::Genre(1)),
+        ("39-favorites", Page::Favorites),
+        ("40-recent", Page::Recent),
+        ("41-most-played", Page::MostPlayed),
+        ("42-smart-empty", Page::Smart(1)),
+    ] {
+        shot(cx, window, dir, name, |app, _, _| {
+            app.sleep = None;
+            app.page = page;
+        });
+    }
+    shot(cx, window, dir, "43-playlist", |app, _, cx| {
+        app.create_playlist("Estrada".into(), vec![3, 1, 4, 5], cx);
+        app.page = Page::Playlist(0);
+    });
+    shot(cx, window, dir, "44-playlist-menu", |app, _, cx| {
+        app.page = Page::Playlist(0);
+        app.refresh_rows();
+        app.open_row_menu(1, point(px(620.0), px(420.0)), cx);
+    });
+    shot(cx, window, dir, "45-queue-menu", |app, _, cx| {
+        app.page = Page::Queue;
+        app.refresh_rows();
+        app.open_row_menu(2, point(px(620.0), px(300.0)), cx);
+    });
+    shot(cx, window, dir, "46-menu-playlists", |app, _, cx| {
+        app.page = Page::Songs;
+        app.refresh_rows();
+        app.open_row_menu(0, point(px(620.0), px(300.0)), cx);
+        if let Some(m) = &mut app.menu {
+            m.show_playlists = true;
+        }
+    });
+    shot(cx, window, dir, "47-modal-new", |app, window, cx| {
+        app.page = Page::Songs;
+        app.open_modal(ModalKind::NewPlaylist { tracks: vec![0, 1] }, window, cx);
+    });
+    shot(cx, window, dir, "48-modal-delete", |app, window, cx| {
+        app.page = Page::Playlist(0);
+        app.open_modal(ModalKind::DeletePlaylist(0), window, cx);
+    });
+    shot(cx, window, dir, "49-smart-confirm", |app, _, _| {
+        app.page = Page::Smart(0);
+        app.smart.confirm_delete = Some(0);
+    });
+    shot(cx, window, dir, "50-search", |app, _, _| {
+        app.page = Page::Songs;
+        app.search.text = "gl".into();
+    });
+    shot(cx, window, dir, "51-search-albums", |app, _, _| {
+        app.page = Page::Albums;
+        app.search.text = "o".into();
+    });
+    shot(cx, window, dir, "52-settings", |app, _, _| {
+        app.search.text.clear();
+        app.page = Page::Settings;
+    });
+    // Rola os ajustes até o fim, uma tela por vez.
+    for i in 0..6 {
+        cx.update_window(window, |_, window, cx| {
+            window.dispatch_event(
+                PlatformInput::Scroll(ScrollWheelEvent {
+                    position: point(px(900.0), px(500.0)),
+                    delta: ScrollDelta::Pixels(point(px(0.0), px(-560.0))),
+                    modifiers: Modifiers::default(),
+                    touch_phase: Default::default(),
+                    source: Default::default(),
+                }),
+                cx,
+            );
+        })
+        .unwrap();
+        capture(cx, window, dir, &format!("53-settings-{}", i + 1));
     }
 }
 
