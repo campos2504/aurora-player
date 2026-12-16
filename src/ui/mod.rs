@@ -19,7 +19,7 @@ mod widgets;
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::Arc;
-use std::sync::atomic::Ordering;
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::{Duration, Instant};
 
 use gpui::{
@@ -295,6 +295,8 @@ pub struct Aurora {
     /// Progresso da medição de loudness em segundo plano (feitas, total).
     pub analysis: Option<(usize, usize)>,
     analysis_generation: u64,
+    /// Interrompe os trabalhadores da medição anterior.
+    analysis_cancel: Arc<AtomicBool>,
     /// O cache da biblioteca ainda está sendo lido (fila salva não pode ser sobrescrita).
     library_loading: bool,
     _tick: Task<()>,
@@ -391,6 +393,7 @@ impl Aurora {
             transition: None,
             analysis: None,
             analysis_generation: 0,
+            analysis_cancel: Default::default(),
             library_loading: true,
             st,
             _tick: tick,
@@ -1511,6 +1514,7 @@ impl Aurora {
     /// Mede, em segundo plano e aos poucos, a loudness das faixas sem tag ReplayGain.
     pub fn start_analysis(&mut self, cx: &mut Context<Self>) {
         self.analysis_generation += 1;
+        self.analysis_cancel.store(true, Ordering::Relaxed);
         let generation = self.analysis_generation;
         let mut pending = Vec::new();
         for t in &mut self.library.tracks {
@@ -1529,56 +1533,75 @@ impl Aurora {
         }
         let total = pending.len();
         self.analysis = Some((0, total));
+
+        // Poucos trabalhadores puxando de uma fila comum: nenhum espera pelo mais lento de um
+        // lote, e sobra pelo menos um núcleo para a interface e o áudio.
+        let workers = std::thread::available_parallelism().map_or(1, |n| n.get().saturating_sub(1)).clamp(1, 4);
+        let paths = Arc::new(pending);
+        let next = Arc::new(AtomicUsize::new(0));
+        let cancel = Arc::new(AtomicBool::new(false));
+        self.analysis_cancel = cancel.clone();
+        let (tx, rx) = std::sync::mpsc::channel();
+        for _ in 0..workers.min(total) {
+            let (paths, next, cancel, tx) = (paths.clone(), next.clone(), cancel.clone(), tx.clone());
+            let _ = std::thread::Builder::new().name("loudness".into()).spawn(move || {
+                while !cancel.load(Ordering::Relaxed) {
+                    let Some(path) = paths.get(next.fetch_add(1, Ordering::Relaxed)) else { break };
+                    let m = loudness::analyze(path);
+                    if tx.send((path.clone(), m)).is_err() {
+                        break;
+                    }
+                }
+            });
+        }
+        drop(tx);
+
         cx.spawn(async move |this, cx| {
             let mut done = 0;
-            for chunk in pending.chunks(4) {
-                // Uma tarefa por faixa: as quatro são medidas em paralelo.
-                let tasks: Vec<_> = chunk
-                    .iter()
-                    .cloned()
-                    .map(|p| {
-                        cx.background_executor().spawn(async move {
-                            let m = loudness::analyze(&p);
-                            (p, m)
-                        })
-                    })
-                    .collect();
-                let mut results = Vec::with_capacity(tasks.len());
-                for task in tasks {
-                    results.push(task.await);
-                }
+            loop {
+                cx.background_executor().timer(Duration::from_millis(250)).await;
+                let mut results = Vec::new();
+                let finished = loop {
+                    match rx.try_recv() {
+                        Ok(r) => results.push(r),
+                        Err(std::sync::mpsc::TryRecvError::Empty) => break false,
+                        Err(std::sync::mpsc::TryRecvError::Disconnected) => break true,
+                    }
+                };
                 done += results.len();
                 let keep_going = this
-                    .update(cx, |app, _| {
+                    .update(cx, |app, cx| {
                         if app.analysis_generation != generation {
                             return false;
                         }
-                        for (path, m) in results {
-                            if let Some(&i) = app.library.by_path.get(&path) {
-                                let t = &mut app.library.tracks[i];
-                                t.analyzed = true;
-                                if let Some(m) = m {
-                                    t.loudness_lufs = Some(m.lufs);
-                                    t.peak = Some(m.peak);
+                        if !results.is_empty() {
+                            for (path, m) in results {
+                                if let Some(&i) = app.library.by_path.get(&path) {
+                                    let t = &mut app.library.tracks[i];
+                                    t.analyzed = true;
+                                    if let Some(m) = m {
+                                        t.loudness_lufs = Some(m.lufs);
+                                        t.peak = Some(m.peak);
+                                    }
                                 }
                             }
+                            app.analysis = Some((done, total));
+                            app.request_cache_save();
                         }
-                        app.analysis = Some((done, total));
-                        app.request_cache_save();
+                        if finished {
+                            app.analysis = None;
+                            app.flush_cache_save();
+                            cx.notify();
+                        }
                         true
                     })
                     .unwrap_or(false);
-                if !keep_going {
+                if !keep_going || finished {
+                    // Geração nova (ou app fechado): os trabalhadores param na próxima faixa.
+                    cancel.store(true, Ordering::Relaxed);
                     return;
                 }
             }
-            let _ = this.update(cx, |app, cx| {
-                if app.analysis_generation == generation {
-                    app.analysis = None;
-                    app.flush_cache_save();
-                    cx.notify();
-                }
-            });
         })
         .detach();
     }
