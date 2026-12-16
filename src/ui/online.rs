@@ -93,9 +93,18 @@ impl Aurora {
 
     // ───────────────────────────── capas ─────────────────────────────
 
-    /// Primeira faixa sem capa do álbum, se ele ainda precisar de uma.
+    /// Consulta a partir da primeira faixa sem capa do álbum, se ele ainda precisar de uma.
     fn cover_query(&self, key: &str) -> Option<CoverQuery> {
-        self.library.tracks.iter().find(|t| t.cover.is_none() && t.album_key() == key).and_then(CoverQuery::from_track)
+        let (mut first, mut count) = (None, 0u32);
+        for t in self.library.tracks.iter().filter(|t| t.album_key() == key) {
+            count += 1;
+            if first.is_none() && t.cover.is_none() {
+                first = Some(t);
+            }
+        }
+        let mut q = first.and_then(CoverQuery::from_track)?;
+        q.track_count = Some(count);
+        Some(q)
     }
 
     /// Prioriza a capa do álbum desta faixa (tocando ou sendo exibido).

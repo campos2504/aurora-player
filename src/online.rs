@@ -73,17 +73,68 @@ pub fn normalize(s: &str) -> String {
     if out.is_empty() { clean(&folded) } else { out }
 }
 
-/// Dois nomes batem se, normalizados, forem iguais ou um contiver o outro como palavras inteiras.
+/// Quão bem dois nomes batem; a ordem das variantes é a de preferência.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+pub enum NameMatch {
+    Exact,
+    Contains,
+}
+
+/// Palavra que indica outro lançamento/gravação ("Vol. 2", "Live", "Remix"…), mesmo entre
+/// parênteses. Anos (4 dígitos) não contam: "(Remastered 2011)" é a mesma obra.
+fn is_release_marker(word: &str) -> bool {
+    const MARKERS: &str = "vol volume volumes pt part parte ii iii iv vi vii viii ix live vivo demo demos remix \
+        remixes remixed acoustic acustico unplugged instrumental karaoke reprise cover tribute";
+    MARKERS.split_whitespace().any(|m| m == word) || (word.len() <= 2 && word.chars().all(|c| c.is_ascii_digit()))
+}
+
+/// Palavras que podem sobrar quando um nome de uma palavra só está contido no outro.
+fn is_edition_word(word: &str) -> bool {
+    const EDITION: &str = "deluxe edition edicao remastered remaster remasterizado expanded expandida \
+        anniversary bonus special especial version versao original album ep single mono stereo";
+    EDITION.split_whitespace().any(|m| m == word) || (word.len() == 4 && word.chars().all(|c| c.is_ascii_digit()))
+}
+
+fn release_markers(s: &str) -> Vec<String> {
+    let mut words: Vec<String> = fold(s)
+        .split(|c: char| !c.is_alphanumeric())
+        .filter(|w| !w.is_empty() && is_release_marker(w))
+        .map(str::to_string)
+        .collect();
+    words.sort();
+    words.dedup();
+    words
+}
+
+/// Compara dois nomes: iguais depois de normalizados, ou um contido no outro como palavras
+/// inteiras. Nomes que indicam lançamentos diferentes ("Greatest Hits" × "Greatest Hits Vol. 2",
+/// "Song" × "Song (Live)") não batem; um nome de uma palavra só ("Love") só bate contido em
+/// outro se o que sobra for indicação de edição ("Love (Deluxe)" sim, "Love Song" não).
+pub fn name_match(a: &str, b: &str) -> Option<NameMatch> {
+    let (na, nb) = (normalize(a), normalize(b));
+    if na.is_empty() || nb.is_empty() || release_markers(a) != release_markers(b) {
+        return None;
+    }
+    if na == nb {
+        return Some(NameMatch::Exact);
+    }
+    let (short, long) = if na.len() <= nb.len() { (&na, &nb) } else { (&nb, &na) };
+    if short.len() < 3 {
+        return None;
+    }
+    let padded = format!(" {long} ");
+    let at = padded.find(&format!(" {short} "))?;
+    if !short.contains(' ') {
+        let rest = format!("{} {}", &padded[..at], &padded[at + short.len() + 1..]);
+        if !rest.split_whitespace().all(is_edition_word) {
+            return None;
+        }
+    }
+    Some(NameMatch::Contains)
+}
+
 pub fn names_match(a: &str, b: &str) -> bool {
-    let (a, b) = (normalize(a), normalize(b));
-    if a.is_empty() || b.is_empty() {
-        return false;
-    }
-    if a == b {
-        return true;
-    }
-    let (short, long) = if a.len() <= b.len() { (&a, &b) } else { (&b, &a) };
-    short.len() >= 3 && format!(" {long} ").contains(&format!(" {short} "))
+    name_match(a, b).is_some()
 }
 
 fn artist_parts(s: &str) -> Vec<String> {
@@ -95,12 +146,17 @@ fn artist_parts(s: &str) -> Vec<String> {
 }
 
 /// Artistas batem pelo nome inteiro ou por qualquer participante ("A & B", "A feat. B").
-pub fn artists_match(a: &str, b: &str) -> bool {
-    if names_match(a, b) {
-        return true;
+/// Bater só por um participante conta como `Contains`.
+pub fn artist_match(a: &str, b: &str) -> Option<NameMatch> {
+    if let Some(m) = name_match(a, b) {
+        return Some(m);
     }
     let (pa, pb) = (artist_parts(a), artist_parts(b));
-    pa.iter().any(|x| pb.iter().any(|y| names_match(x, y)))
+    pa.iter().any(|x| pb.iter().any(|y| names_match(x, y))).then_some(NameMatch::Contains)
+}
+
+pub fn artists_match(a: &str, b: &str) -> bool {
+    artist_match(a, b).is_some()
 }
 
 /// Coletâneas: o "artista" não identifica o álbum.
@@ -169,19 +225,22 @@ impl LrclibRecord {
 }
 
 /// Melhor resultado da busca do LRCLIB: título e artista batendo, duração dentro da tolerância,
-/// preferindo letras sincronizadas e a duração mais próxima.
+/// preferindo título e artista exatos, depois letras sincronizadas e a duração mais próxima.
 pub fn best_lrclib(records: &[LrclibRecord], q: &LyricsQuery) -> Option<String> {
     records
         .iter()
         .filter(|r| r.text().is_some() && r.duration_ok(q))
-        .filter(|r| r.track_name.as_deref().is_some_and(|t| names_match(t, &q.title)))
-        .filter(|r| r.artist_name.as_deref().is_some_and(|a| artists_match(a, &q.artist)))
-        .min_by_key(|r| {
+        .filter_map(|r| {
+            let title = name_match(r.track_name.as_deref()?, &q.title)?;
+            let artist = artist_match(r.artist_name.as_deref()?, &q.artist)?;
+            Some((title, artist, r))
+        })
+        .min_by_key(|&(title, artist, r)| {
             let unsynced = r.synced_lyrics.as_ref().is_none_or(|s| s.trim().is_empty());
             let diff = r.duration.map_or(u64::MAX, |d| ((d - q.duration_secs as f64).abs() * 1000.0) as u64);
-            (unsynced, diff)
+            (title, artist, unsynced, diff)
         })
-        .and_then(LrclibRecord::text)
+        .and_then(|(_, _, r)| r.text())
 }
 
 fn lyrics_cache_dir() -> PathBuf {
@@ -274,6 +333,8 @@ fn lrclib_lookup(q: &LyricsQuery) -> Result<Option<String>, ureq::Error> {
 pub struct CoverQuery {
     pub album: String,
     pub artist: String,
+    /// Faixas do álbum na biblioteca: desempata entre edições com o mesmo nome.
+    pub track_count: Option<u32>,
 }
 
 impl CoverQuery {
@@ -283,19 +344,24 @@ impl CoverQuery {
         if t.album.trim().is_empty() || artist.is_empty() {
             return None;
         }
-        Some(Self { album: t.album.trim().to_string(), artist: artist.to_string() })
+        Some(Self { album: t.album.trim().to_string(), artist: artist.to_string(), track_count: None })
     }
 
     fn various(&self) -> bool {
         is_various(&self.artist)
     }
 
-    fn artist_ok(&self, candidate: &str) -> bool {
+    fn artist_score(&self, candidate: &str) -> Option<NameMatch> {
         if self.various() {
-            is_various(candidate) || candidate.is_empty()
+            (is_various(candidate) || candidate.is_empty()).then_some(NameMatch::Exact)
         } else {
-            artists_match(candidate, &self.artist)
+            artist_match(candidate, &self.artist)
         }
+    }
+
+    /// Nota de um candidato (menor é melhor), ou `None` se álbum ou artista não batem.
+    fn score(&self, title: &str, artist: &str) -> Option<(NameMatch, NameMatch)> {
+        Some((name_match(title, &self.album)?, self.artist_score(artist)?))
     }
 }
 
@@ -305,6 +371,7 @@ pub struct ItunesAlbum {
     pub collection_name: Option<String>,
     pub artist_name: Option<String>,
     pub artwork_url100: Option<String>,
+    pub track_count: Option<u32>,
 }
 
 #[derive(Debug, Default, Deserialize)]
@@ -313,13 +380,22 @@ pub struct ItunesResponse {
     pub results: Vec<ItunesAlbum>,
 }
 
-/// URL da arte grande (1200 px) do primeiro resultado do iTunes que bate com álbum e artista.
+/// URL da arte grande (1200 px) do resultado do iTunes que melhor bate com álbum e artista:
+/// nome exato antes de contido, artista exato antes de parcial, depois o número de faixas
+/// mais próximo; empates ficam com a ordem de relevância do iTunes.
 pub fn best_itunes(results: &[ItunesAlbum], q: &CoverQuery) -> Option<String> {
-    let r = results.iter().find(|r| {
-        r.artwork_url100.is_some()
-            && r.collection_name.as_deref().is_some_and(|c| names_match(c, &q.album))
-            && q.artist_ok(r.artist_name.as_deref().unwrap_or(""))
-    })?;
+    let (_, r) = results
+        .iter()
+        .filter(|r| r.artwork_url100.is_some())
+        .filter_map(|r| {
+            let (title, artist) = q.score(r.collection_name.as_deref()?, r.artist_name.as_deref().unwrap_or(""))?;
+            let tracks = match (q.track_count, r.track_count) {
+                (Some(a), Some(b)) => a.abs_diff(b),
+                _ => u32::MAX,
+            };
+            Some(((title, artist, tracks), r))
+        })
+        .min_by_key(|(score, _)| *score)?;
     r.artwork_url100.as_ref().map(|u| u.replace("100x100bb", "1200x1200bb"))
 }
 
@@ -346,18 +422,19 @@ pub struct MbResponse {
     pub release_groups: Vec<MbReleaseGroup>,
 }
 
-/// IDs (até 3) dos release groups do MusicBrainz que batem com álbum e artista, na ordem de relevância.
+/// IDs (até 3) dos release groups do MusicBrainz que batem com álbum e artista: os de nome e
+/// artista exatos primeiro, depois na ordem de relevância.
 pub fn best_musicbrainz(groups: &[MbReleaseGroup], q: &CoverQuery) -> Vec<String> {
-    groups
+    let mut found: Vec<_> = groups
         .iter()
-        .filter(|g| !g.id.is_empty() && g.score.is_none_or(|s| s >= 60) && names_match(&g.title, &q.album))
-        .filter(|g| {
+        .filter(|g| !g.id.is_empty() && g.score.is_none_or(|s| s >= 60))
+        .filter_map(|g| {
             let credit = g.artist_credit.iter().map(|c| c.name.as_str()).collect::<Vec<_>>().join(" & ");
-            q.artist_ok(&credit)
+            Some((q.score(&g.title, &credit)?, g))
         })
-        .take(3)
-        .map(|g| g.id.clone())
-        .collect()
+        .collect();
+    found.sort_by_key(|(score, _)| *score);
+    found.into_iter().take(3).map(|(_, g)| g.id.clone()).collect()
 }
 
 /// Bytes da capa do álbum (iTunes primeiro, depois MusicBrainz/Cover Art Archive).
@@ -533,6 +610,51 @@ mod tests {
     }
 
     #[test]
+    fn rejects_different_releases() {
+        // Outro volume, outra gravação ou outra música não é o mesmo nome.
+        assert!(!names_match("Greatest Hits", "Greatest Hits Vol. 2"));
+        assert!(!names_match("Greatest Hits", "Greatest Hits (Vol. 2)"));
+        assert!(!names_match("Greatest Hits II", "Greatest Hits"));
+        assert!(!names_match("Love", "Love Song"));
+        assert!(!names_match("Bohemian Rhapsody", "Bohemian Rhapsody (Live at Wembley)"));
+        assert!(!names_match("Acústico MTV", "MTV"));
+        assert!(!names_match("Tempo Perdido", "Tempo Perdido (Ao Vivo)"));
+        assert!(!names_match("Clube da Esquina", "Clube da Esquina 2"));
+        assert!(!names_match("One More Time", "One More Time (Remix)"));
+        assert!(!names_match("Hey Jude", "Hey Jude - Karaoke Version"));
+        // Edições e remasterizações continuam batendo.
+        assert_eq!(name_match("Abbey Road", "Abbey Road (Remastered)"), Some(NameMatch::Exact));
+        assert_eq!(name_match("Abbey Road", "Abbey Road (Remastered 2019)"), Some(NameMatch::Exact));
+        assert_eq!(name_match("Love", "Love Deluxe Edition"), Some(NameMatch::Contains));
+        let remaster = name_match("Dark Side of the Moon", "The Dark Side of the Moon 2023 Remaster");
+        assert_eq!(remaster, Some(NameMatch::Contains));
+        assert_eq!(name_match("Greatest Hits Vol. 2", "Greatest Hits Vol 2"), Some(NameMatch::Exact));
+        assert_eq!(name_match("Acústico MTV", "Acustico MTV (Ao Vivo)"), None);
+        assert_eq!(name_match("21", "21"), Some(NameMatch::Exact));
+    }
+
+    #[test]
+    fn prefers_exact_itunes_match_over_first() {
+        let json = r#"{"results":[
+            {"collectionName":"Greatest Hits Vol. 2","artistName":"Queen","artworkUrl100":"https://x/v2/100x100bb.jpg"},
+            {"collectionName":"Greatest Hits (Live Edition)","artistName":"Queen","artworkUrl100":"https://x/live/100x100bb.jpg"},
+            {"collectionName":"Greatest Hits Collection","artistName":"Queen","artworkUrl100":"https://x/col/100x100bb.jpg"},
+            {"collectionName":"Greatest Hits","artistName":"Queen & David Bowie","artworkUrl100":"https://x/duo/100x100bb.jpg"},
+            {"collectionName":"Greatest Hits","artistName":"Queen","trackCount":30,"artworkUrl100":"https://x/big/100x100bb.jpg"},
+            {"collectionName":"Greatest Hits","artistName":"Queen","trackCount":17,"artworkUrl100":"https://x/gh/100x100bb.jpg"}
+        ]}"#;
+        let resp: ItunesResponse = serde_json::from_str(json).unwrap();
+        let q = CoverQuery { album: "Greatest Hits".into(), artist: "Queen".into(), track_count: Some(17) };
+        assert_eq!(best_itunes(&resp.results, &q).as_deref(), Some("https://x/gh/1200x1200bb.jpg"));
+        // Sem número de faixas: o primeiro exato (na ordem do iTunes).
+        let q = CoverQuery { track_count: None, ..q };
+        assert_eq!(best_itunes(&resp.results, &q).as_deref(), Some("https://x/big/1200x1200bb.jpg"));
+        // Só sobra contido: aceito quando não indica outro lançamento.
+        assert_eq!(best_itunes(&resp.results[..3], &q).as_deref(), Some("https://x/col/1200x1200bb.jpg"));
+        assert_eq!(best_itunes(&resp.results[..2], &q), None);
+    }
+
+    #[test]
     fn picks_best_lrclib_result() {
         let json = r#"[
             {"trackName":"Bohemian Rhapsody","artistName":"Queen","albumName":"Live","duration":420.0,
@@ -578,9 +700,9 @@ mod tests {
             {"collectionName":"Abbey Road","artistName":"The Beatles"}
         ]}"#;
         let resp: ItunesResponse = serde_json::from_str(json).unwrap();
-        let q = CoverQuery { album: "Abbey Road".into(), artist: "Beatles".into() };
+        let q = CoverQuery { album: "Abbey Road".into(), artist: "Beatles".into(), track_count: None };
         assert_eq!(best_itunes(&resp.results, &q).as_deref(), Some("https://is1.example/b/1200x1200bb.jpg"));
-        let q = CoverQuery { album: "Let It Be".into(), artist: "The Beatles".into() };
+        let q = CoverQuery { album: "Let It Be".into(), artist: "The Beatles".into(), track_count: None };
         assert_eq!(best_itunes(&resp.results, &q), None);
     }
 
@@ -593,7 +715,7 @@ mod tests {
             {"id":"ddd","score":95,"title":"Clube da Esquina","artist-credit":[{"name":"Outro"}]}
         ]}"#;
         let resp: MbResponse = serde_json::from_str(json).unwrap();
-        let q = CoverQuery { album: "Clube da Esquina".into(), artist: "Lo Borges".into() };
+        let q = CoverQuery { album: "Clube da Esquina".into(), artist: "Lo Borges".into(), track_count: None };
         assert_eq!(best_musicbrainz(&resp.release_groups, &q), vec!["aaa".to_string()]);
     }
 
@@ -639,7 +761,7 @@ mod tests {
         println!("LRCLIB: {} versos, sincronizada = {}", lyrics.lines.len(), lyrics.synced());
         assert!(lyrics.lines.len() > 20);
 
-        let c = CoverQuery { album: "Abbey Road".into(), artist: "The Beatles".into() };
+        let c = CoverQuery { album: "Abbey Road".into(), artist: "The Beatles".into(), track_count: None };
         let bytes = itunes_cover(&c).expect("iTunes respondeu").expect("capa encontrada");
         let img = image::load_from_memory(&bytes).expect("imagem válida");
         println!(
@@ -651,7 +773,7 @@ mod tests {
         );
         assert!(img.width() >= 600);
 
-        let c = CoverQuery { album: "Clube da Esquina".into(), artist: "Milton Nascimento".into() };
+        let c = CoverQuery { album: "Clube da Esquina".into(), artist: "Milton Nascimento".into(), track_count: None };
         let bytes = musicbrainz_cover(&c).expect("MusicBrainz respondeu").expect("capa encontrada");
         let img = image::load_from_memory(&bytes).expect("imagem válida");
         println!("Cover Art Archive: capa {}x{} ({} bytes)", img.width(), img.height(), bytes.len());
