@@ -5,7 +5,6 @@ edition = "2024"
 description = "Aurora — player de música universal, moderno e glassy, feito em Rust + GPUI"
 license = "MIT"
 authors = ["Pedro Miranda <72346922+campos2504@users.noreply.github.com>"]
-homepage = "https://github.com/campos2504/aurora-player"
 repository = "https://github.com/campos2504/aurora-player"
 readme = "README.md"
 default-run = "aurora-player"
