@@ -273,7 +273,8 @@ impl Aurora {
             .when(selected, |el| el.bg(theme.glass_active).child(selection_mark(&theme)))
             .hover(move |s| s.bg(hover));
         let more = icon_button(("more", idx.index()), Icon::More, 15.0, theme.text_muted, &theme)
-            .size(px(if self.layout.compact { TOUCH } else { 32.0 }))
+            .when(self.layout.compact, |el| el.w(px(36.0)).h(px(TOUCH)).rounded(px(12.0)))
+            .when(!self.layout.compact, |el| el.size(px(32.0)))
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.open_row_menu(row, ev.position(), cx);
                 cx.stop_propagation();
@@ -283,10 +284,17 @@ impl Aurora {
             return base
                 .h(px(COMPACT_ROW_H))
                 .gap(px(12.0))
+                .pr(px(0.0))
                 .child(cover(t.cover.as_ref(), 48.0, 8.0, &theme))
                 .child(self.title_cell(t, playing_this, true, &theme))
-                .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(format_ms(t.duration_ms)))
-                .child(more)
+                .child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .flex_none()
+                        .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(format_ms(t.duration_ms)))
+                        .child(more),
+                )
                 .into_any_element();
         }
 

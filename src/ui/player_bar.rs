@@ -94,7 +94,16 @@ impl Aurora {
                         ),
                     )
                     .child(
-                        div().absolute().left_0().bottom_0().h(px(2.0)).w(gpui::relative(fraction)).bg(theme.accent),
+                        // Trilho fino na largura do mini-player, com pontas arredondadas.
+                        div()
+                            .absolute()
+                            .left(px(12.0))
+                            .right(px(12.0))
+                            .bottom(px(4.0))
+                            .h(px(3.0))
+                            .rounded_full()
+                            .bg(theme.glass_strong)
+                            .child(div().h_full().rounded_full().w(gpui::relative(fraction)).bg(theme.accent)),
                     ),
             )
             .into_any_element()
@@ -249,6 +258,35 @@ impl Aurora {
     pub(super) fn bar_progress(&self, theme: &Theme, cx: &mut Context<Self>) -> Div {
         let (fraction, shown_pos, duration) = self.progress();
         let hovered = self.hover_bar || self.drag == Some(Drag::Seek);
+        let seek = div()
+            .id("seek")
+            .flex_1()
+            .on_hover(cx.listener(|this, h: &bool, _, cx| {
+                this.hover_bar = *h;
+                cx.notify()
+            }))
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, ev: &MouseDownEvent, _, cx| {
+                    if this.playback.output.is_loaded() {
+                        this.begin_drag(Drag::Seek, ev.position, cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .child(hslider(fraction, if hovered { 5.0 } else { 4.0 }, hovered, theme, &self.seek_slot));
+        if self.layout.compact {
+            // Barra na largura toda (alinhada à capa) e os tempos embaixo, nas pontas.
+            return div().flex().flex_col().w_full().child(seek.pt(px(6.0))).child(
+                div()
+                    .flex()
+                    .justify_between()
+                    .text_size(px(11.0))
+                    .text_color(theme.text_muted)
+                    .child(format_ms(shown_pos))
+                    .child(format!("-{}", format_ms(duration.saturating_sub(shown_pos)))),
+            );
+        }
         div()
             .flex()
             .items_center()
@@ -257,25 +295,7 @@ impl Aurora {
             .text_size(px(11.0))
             .text_color(theme.text_muted)
             .child(div().w(px(44.0)).flex().justify_end().child(format_ms(shown_pos)))
-            .child(
-                div()
-                    .id("seek")
-                    .flex_1()
-                    .on_hover(cx.listener(|this, h: &bool, _, cx| {
-                        this.hover_bar = *h;
-                        cx.notify()
-                    }))
-                    .on_mouse_down(
-                        MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            if this.playback.output.is_loaded() {
-                                this.begin_drag(Drag::Seek, ev.position, cx);
-                            }
-                            cx.stop_propagation();
-                        }),
-                    )
-                    .child(hslider(fraction, if hovered { 5.0 } else { 4.0 }, hovered, theme, &self.seek_slot)),
-            )
+            .child(seek)
             .child(div().w(px(44.0)).child(format_ms(duration)))
     }
 
@@ -297,9 +317,10 @@ impl Aurora {
     pub(super) fn player_actions(&self, theme: &Theme, cx: &mut Context<Self>) -> Vec<AnyElement> {
         let on = |active: bool| toggle_color(active, theme);
         let compact = self.layout.compact;
-        // No compacto os botões ganham o tamanho de um alvo de toque.
-        let fit =
-            |button: gpui::Stateful<Div>| if compact { button.size(px(TOUCH)) } else { button }.into_any_element();
+        let speed_changed = (self.st.speed - 1.0).abs() >= 0.01 && !self.st.bit_perfect;
+        let casting = self.is_casting() || self.overlays.popover == Some(Popover::Cast);
+        let eq = self.eq.enabled() || self.overlays.popover == Some(Popover::Equalizer);
+        let sleep = self.playback.sleep.is_some();
         let first = if compact {
             icon_button("btn-lyrics", Icon::Lyrics, 18.0, on(self.np_lyrics), theme).on_click(cx.listener(
                 |this, _, _, cx| {
@@ -312,43 +333,73 @@ impl Aurora {
                 .tip("Tocando agora · letra e visualizador")
                 .on_click(cx.listener(|this, _, _, cx| this.toggle_page(Page::NowPlaying, cx)))
         };
-        vec![
-            fit(first),
-            fit(icon_button("btn-queue", Icon::Queue, 16.0, on(self.browse.page == Page::Queue), theme)
-                .tip("Fila")
-                .on_click(cx.listener(|this, _, _, cx| this.toggle_page(Page::Queue, cx)))),
-            fit(icon_button(
-                "btn-cast",
-                Icon::Cast,
-                16.0,
-                on(self.is_casting() || self.overlays.popover == Some(Popover::Cast)),
-                theme,
-            )
-            .tip("Transmitir")
-            .on_click(cx.listener(|this, _, _, cx| {
+        let queue = icon_button("btn-queue", Icon::Queue, 16.0, on(self.browse.page == Page::Queue), theme)
+            .tip("Fila")
+            .on_click(cx.listener(|this, _, _, cx| this.toggle_page(Page::Queue, cx)));
+        let cast = icon_button("btn-cast", Icon::Cast, 16.0, on(casting), theme).tip("Transmitir").on_click(
+            cx.listener(|this, _, _, cx| {
                 this.open_cast_menu();
                 cx.notify()
-            }))),
-            fit(icon_button(
-                "btn-eq",
-                Icon::Sliders,
-                16.0,
-                on(self.eq.enabled() || self.overlays.popover == Some(Popover::Equalizer)),
-                theme,
-            )
-            .tip("Equalizador")
-            .on_click(cx.listener(|this, _, _, cx| {
+            }),
+        );
+        let equalizer = icon_button("btn-eq", Icon::Sliders, 16.0, on(eq), theme).tip("Equalizador").on_click(
+            cx.listener(|this, _, _, cx| {
                 this.toggle_popover(Popover::Equalizer);
                 cx.notify()
-            }))),
-            self.speed_button(theme, cx).when(compact, |el| el.h(px(TOUCH)).min_w(px(TOUCH))).into_any_element(),
-            fit(icon_button("btn-sleep", Icon::Moon, 15.0, on(self.playback.sleep.is_some()), theme)
-                .tip("Timer de sono")
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.toggle_popover(Popover::Sleep);
-                    cx.notify()
-                }))),
+            }),
+        );
+        let sleep_button = icon_button("btn-sleep", Icon::Moon, 15.0, on(sleep), theme).tip("Timer de sono").on_click(
+            cx.listener(|this, _, _, cx| {
+                this.toggle_popover(Popover::Sleep);
+                cx.notify()
+            }),
+        );
+        if !compact {
+            return vec![
+                first.into_any_element(),
+                queue.into_any_element(),
+                cast.into_any_element(),
+                equalizer.into_any_element(),
+                self.speed_button(theme, cx).into_any_element(),
+                sleep_button.into_any_element(),
+            ];
+        }
+        // Compacto: alvo de toque com legenda; a legenda fica na cor de destaque quando ligado.
+        let speed = icon_button("btn-speed", Icon::Gauge, 16.0, on(speed_changed), theme).on_click(cx.listener(
+            |this, _, _, cx| {
+                this.toggle_popover(Popover::Speed);
+                cx.notify()
+            },
+        ));
+        let speed_label = if speed_changed { format!("{:.2}×", self.st.speed) } else { "Velocidade".to_string() };
+        [
+            (first, "Letra".to_string(), self.np_lyrics),
+            (queue, "Fila".to_string(), self.browse.page == Page::Queue),
+            (cast, "Transmitir".to_string(), casting),
+            (equalizer, "Equalizador".to_string(), eq),
+            (speed, speed_label, speed_changed),
+            (sleep_button, "Timer".to_string(), sleep),
         ]
+        .into_iter()
+        .map(|(button, caption, active)| {
+            div()
+                .flex_1()
+                .min_w_0()
+                .flex()
+                .flex_col()
+                .items_center()
+                .child(button.size(px(TOUCH)))
+                .child(
+                    div()
+                        .mt(px(-6.0))
+                        .text_size(px(10.0))
+                        .truncate()
+                        .text_color(if active { theme.accent } else { theme.text_faint })
+                        .child(caption),
+                )
+                .into_any_element()
+        })
+        .collect()
     }
 
     /// Velocidade: ícone, ou o valor em destaque quando diferente de 1×.

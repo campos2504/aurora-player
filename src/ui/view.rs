@@ -270,6 +270,8 @@ impl Aurora {
                 )
             })
             .child(middle)
+            // "Tocando agora": espaço do tamanho do botão de voltar, para o título ficar no centro.
+            .when(compact && self.browse.page == Page::NowPlaying, |el| el.child(div().flex_none().w(px(TOUCH + 4.0))))
             .when(self.eq.enabled() && !compact, |el| {
                 el.child(
                     badge(Icon::Sliders, theme.accent, theme.accent_alpha(0.16))

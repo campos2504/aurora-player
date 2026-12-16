@@ -13,6 +13,8 @@ use super::*;
 use crate::assets::Icon;
 
 const LYRIC_H: f32 = 44.0;
+/// Altura aproximada do bloco de controles do "Tocando agora" compacto.
+const COMPACT_CONTROLS_H: f32 = 290.0;
 
 impl Aurora {
     pub fn render_now_playing(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -63,8 +65,13 @@ impl Aurora {
         let portrait = l.portrait();
         let avail_h = l.height - l.safe.top - l.safe.bottom - 52.0;
         let avail_w = l.content_width() - 48.0;
-        let art_size =
-            if portrait { avail_w.min(avail_h - 330.0) } else { (avail_h - 24.0).min(avail_w * 0.45) }.max(120.0);
+        // Em pé: capa na largura toda, limitada pela altura que sobra para os controles.
+        let art_size = if portrait {
+            avail_w.min(avail_h - COMPACT_CONTROLS_H - 32.0)
+        } else {
+            (avail_h - 24.0).min(avail_w * 0.45)
+        }
+        .max(120.0);
         let art = if self.np_lyrics {
             div()
                 .size_full()
@@ -86,7 +93,9 @@ impl Aurora {
         let art_area = div().flex().items_center().justify_center().min_h_0().child(art);
         let controls = self.render_compact_controls(track, theme, cx);
         let body = if portrait {
-            div().flex().flex_col().gap(px(20.0)).child(art_area.flex_1().w_full()).child(controls)
+            // Capa e controles juntos, centralizados na altura (a letra ocupa o espaço livre).
+            let art_area = if self.np_lyrics { art_area.flex_1().w_full() } else { art_area.flex_none() };
+            div().flex().flex_col().justify_center().gap(px(32.0)).child(art_area).child(controls)
         } else {
             div()
                 .flex()
