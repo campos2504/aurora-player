@@ -22,7 +22,7 @@ const DURATION_TOLERANCE_SECS: f64 = 3.0;
 const MAX_IMAGE_BYTES: u64 = 20 * 1024 * 1024;
 
 pub fn user_agent() -> String {
-    format!("Aurora/{} (https://github.com/pcmiranda/aurora-player)", env!("CARGO_PKG_VERSION"))
+    format!("Aurora/{} (https://github.com/campos2504/aurora-player)", env!("CARGO_PKG_VERSION"))
 }
 
 pub(crate) fn agent() -> &'static ureq::Agent {
