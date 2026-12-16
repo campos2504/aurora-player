@@ -154,6 +154,7 @@ impl Aurora {
         let fallback: Vec<Values> = picked.iter().map(|t| tagedit::values_from_track(t)).collect();
         let durations: Vec<u64> = picked.iter().map(|t| t.duration_ms).collect();
         let first_cover = picked[0].cover.clone();
+        let cue = picked.iter().any(|t| t.is_cue());
         let mixed = picked.iter().any(|t| t.cover != first_cover);
         self.menu = None;
         self.popover = None;
@@ -170,7 +171,7 @@ impl Aurora {
             candidates: Candidates::Hidden,
             auto: Auto::Idle,
             tracks: Vec::new(),
-            status: None,
+            status: cue.then(|| "Faixas de CUE são somente leitura: edite a folha .cue".to_string()),
             _subs: Vec::new(),
         });
         let task = cx.background_executor().spawn(async move {
@@ -288,11 +289,11 @@ impl Aurora {
 
     /// Arquivos que o motor de áudio pode estar lendo agora.
     fn busy_tag_paths(&self) -> Vec<PathBuf> {
-        let mut v: Vec<PathBuf> = self.current_track().map(|t| t.path.clone()).into_iter().collect();
+        let mut v: Vec<PathBuf> = self.current_track().map(|t| t.file_path().to_path_buf()).into_iter().collect();
         if let Some(Transition::Gapless(i)) = self.transition
             && let Some(t) = self.track(i)
         {
-            v.push(t.path.clone());
+            v.push(t.file_path().to_path_buf());
         }
         if let Some((p, at)) = &self.tags.previous
             && at.elapsed() < BUSY_GRACE
@@ -386,7 +387,7 @@ impl Aurora {
 
     /// Chamado pelo `tick`: acompanha a faixa atual e grava o que ficou adiado.
     pub(super) fn tags_tick(&mut self, cx: &mut Context<Self>) {
-        let current = self.current_track().map(|t| t.path.clone());
+        let current = self.current_track().map(|t| t.file_path().to_path_buf());
         if current != self.tags.current {
             if let Some(old) = self.tags.current.take() {
                 self.tags.previous = Some((old, Instant::now()));

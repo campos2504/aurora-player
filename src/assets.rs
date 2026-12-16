@@ -171,6 +171,18 @@ const ICONS: &[(&str, bool, &str)] = &[
         false,
         r#"<path d="M2 8V6a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v12a2 2 0 0 1-2 2h-6"/><path d="M2 12a9 9 0 0 1 8 8"/><path d="M2 16a5 5 0 0 1 4 4"/><line x1="2" x2="2.01" y1="20" y2="20"/>"#,
     ),
+    ("star", false, r#"<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>"#),
+    ("star-fill", true, r#"<path d="M11.525 2.295a.53.53 0 0 1 .95 0l2.31 4.679a2.123 2.123 0 0 0 1.595 1.16l5.166.756a.53.53 0 0 1 .294.904l-3.736 3.638a2.123 2.123 0 0 0-.611 1.878l.882 5.14a.53.53 0 0 1-.771.56l-4.618-2.428a2.122 2.122 0 0 0-1.973 0L6.396 21.01a.53.53 0 0 1-.77-.56l.881-5.139a2.122 2.122 0 0 0-.611-1.879L2.16 9.795a.53.53 0 0 1 .294-.906l5.165-.755a2.122 2.122 0 0 0 1.597-1.16z"/>"#),
+    (
+        "wand",
+        false,
+        r#"<path d="M15 4V2"/><path d="M15 16v-2"/><path d="M8 9h2"/><path d="M20 9h2"/><path d="M17.8 11.8 19 13"/><path d="M15 9h.01"/><path d="M17.8 6.2 19 5"/><path d="m3 21 9-9"/><path d="M12.2 6.2 11 5"/>"#,
+    ),
+    (
+        "calendar",
+        false,
+        r#"<rect width="18" height="18" x="3" y="4" rx="2"/><path d="M16 2v4"/><path d="M8 2v4"/><path d="M3 10h18"/><path d="M12 14v4"/><path d="M10 16h4"/>"#,
+    ),
 ];
 
 pub fn svg_source(name: &str) -> Option<String> {
@@ -248,6 +260,10 @@ pub enum Icon {
     Sparkles,
     Info,
     Cast,
+    Star,
+    StarFill,
+    Wand,
+    Calendar,
 }
 
 impl Icon {
@@ -304,6 +320,10 @@ impl Icon {
             Icon::Sparkles => "icons/sparkles.svg",
             Icon::Info => "icons/info.svg",
             Icon::Cast => "icons/cast.svg",
+            Icon::Star => "icons/star.svg",
+            Icon::StarFill => "icons/star-fill.svg",
+            Icon::Wand => "icons/wand.svg",
+            Icon::Calendar => "icons/calendar.svg",
         }
     }
 }
@@ -366,6 +386,10 @@ mod tests {
             Icon::Sparkles,
             Icon::Info,
             Icon::Cast,
+            Icon::Star,
+            Icon::StarFill,
+            Icon::Wand,
+            Icon::Calendar,
         ];
         for icon in all {
             let loaded = Assets.load(icon.path()).unwrap();

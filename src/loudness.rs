@@ -1,12 +1,10 @@
 //! Medição de loudness (EBU R128) para normalizar o volume entre faixas,
 //! do mesmo jeito que o ReplayGain 2.0 / Sound Check / Plexamp.
 
-use std::fs::File;
-use std::io::BufReader;
-use std::path::Path;
-
 use ebur128::{EbuR128, Mode};
-use rodio::{Decoder, Source};
+use rodio::Source;
+
+use crate::formats::{self, Media};
 
 /// Referência do ReplayGain 2.0.
 pub const TARGET_LUFS: f32 = -18.0;
@@ -19,16 +17,10 @@ pub struct Measurement {
     pub peak: f32,
 }
 
-/// Decodifica o arquivo inteiro e mede a loudness. Pesado: rode fora da thread da interface.
-pub fn analyze(path: &Path) -> Option<Measurement> {
-    let file = File::open(path).ok()?;
-    let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-    let mut builder = Decoder::builder().with_data(BufReader::with_capacity(256 * 1024, file)).with_byte_len(len);
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        builder = builder.with_hint(&ext.to_ascii_lowercase());
-    }
-    let decoder = builder.build().ok()?;
-    measure(decoder)
+/// Decodifica o arquivo (ou o trecho, nas faixas de CUE) e mede a loudness.
+/// Pesado: rode fora da thread da interface.
+pub fn analyze(media: impl Into<Media>) -> Option<Measurement> {
+    measure(formats::open(&media.into()).ok()?)
 }
 
 pub fn measure<S: Source>(mut source: S) -> Option<Measurement> {

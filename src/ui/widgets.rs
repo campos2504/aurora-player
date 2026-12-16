@@ -71,9 +71,11 @@ pub fn pill_button(
 }
 
 /// Capa do álbum com cantos arredondados (ou um placeholder em gradiente).
+/// Capa no tamanho exibido: usa a miniatura adequada (gerada sob demanda) em vez de
+/// decodificar a imagem original inteira para um quadradinho de 40 px.
 pub fn cover(path: Option<&PathBuf>, size: f32, radius: f32, theme: &Theme) -> AnyElement {
-    match path {
-        Some(p) => img(p.clone())
+    match path.and_then(|p| crate::thumbs::source_for(p, size)) {
+        Some(p) => img(p)
             .size(px(size))
             .flex_none()
             .rounded(px(radius))

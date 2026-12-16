@@ -111,6 +111,13 @@ impl Aurora {
             Some(lib.tracks[*first].path.clone())
         };
         let page_anchor = anchor(self.page, &self.library);
+        let folder_path = |p: Page, lib: &Library| match p {
+            Page::Folder(i) => lib.folders.get(i).map(|f| f.path.clone()),
+            _ => None,
+        };
+        let page_folder = folder_path(self.page, &self.library);
+        let history_folders: Vec<Option<PathBuf>> =
+            self.history.iter().map(|&p| folder_path(p, &self.library)).collect();
         let history_anchors: Vec<Option<PathBuf>> = self.history.iter().map(|&p| anchor(p, &self.library)).collect();
 
         let tracks = watch::merge_update(std::mem::take(&mut self.library.tracks), &update);
@@ -124,13 +131,20 @@ impl Aurora {
             self.selection.clear();
         }
         self.now = self.now.take().and_then(|n| map(n.track).map(|t| NowPlaying { track: t, counted: n.counted }));
+        self.menu = None;
+        if let Some(Modal { kind: ModalKind::NewPlaylist { tracks }, .. }) = &mut self.modal {
+            *tracks = tracks.iter().filter_map(|&i| map(i)).collect();
+        }
         self.transition = match self.transition {
             Some(Transition::Gapless(i)) => Some(map(i).map_or(Transition::Failed, Transition::Gapless)),
             t => t,
         };
-        let relocate = |p: Page, anchor: Option<&PathBuf>| -> Page {
+        let relocate = |p: Page, anchor: Option<&PathBuf>, folder: Option<&PathBuf>| -> Page {
             let target = anchor.and_then(|a| lib.by_path.get(&follow(a)).copied());
             match (p, target) {
+                (Page::Folder(_), _) => folder
+                    .and_then(|f| lib.folders.iter().position(|n| n.path == *f))
+                    .map_or(Page::Folders, Page::Folder),
                 (Page::Album(_), Some(t)) => {
                     lib.albums.iter().position(|a| a.tracks.contains(&t)).map_or(Page::Albums, Page::Album)
                 }
@@ -146,8 +160,13 @@ impl Aurora {
                 (p, _) => p,
             }
         };
-        self.page = relocate(self.page, page_anchor.as_ref());
-        self.history = self.history.iter().zip(&history_anchors).map(|(&p, a)| relocate(p, a.as_ref())).collect();
+        self.page = relocate(self.page, page_anchor.as_ref(), page_folder.as_ref());
+        self.history = self
+            .history
+            .iter()
+            .zip(history_anchors.iter().zip(&history_folders))
+            .map(|(&p, (a, f))| relocate(p, a.as_ref(), f.as_ref()))
+            .collect();
 
         self.library = lib;
         self.invalidate_rows();
@@ -175,10 +194,7 @@ impl Aurora {
         }
         self.mark_dirty();
         self.online_library_replaced(cx);
-        if self.scan.is_none() {
-            let tracks = self.library.tracks.clone();
-            cx.background_executor().spawn(async move { Library::save_tracks_cache(tracks) }).detach();
-        }
+        self.request_cache_save();
         if self.library.tracks.iter().any(|t| !t.analyzed) {
             self.start_analysis(cx);
         }

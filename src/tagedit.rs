@@ -307,7 +307,10 @@ pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), WriteError> {
     if meta.permissions().readonly() {
         return Err(WriteError::ReadOnly("arquivo protegido".into()));
     }
-    let mut tagged = lofty::read_from_path(path).map_err(|e| classify(&e))?;
+    let mut tagged = lofty::read_from_path(path).map_err(|e| match classify(&e) {
+        WriteError::Failed(_) => WriteError::ReadOnly("formato sem suporte a tags".into()),
+        other => other,
+    })?;
     let tag_type = tagged.primary_tag_type();
     if !tagged.tag_support(tag_type).is_writable() {
         return Err(WriteError::ReadOnly("formato sem gravação de tags".into()));

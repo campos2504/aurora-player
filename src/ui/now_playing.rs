@@ -104,6 +104,7 @@ impl Aurora {
                         })),
                     ),
             )
+            .child(div().w_full().child(self.render_stars("np-stars", vec![idx], 16.0, theme, cx)))
             .child(
                 div()
                     .w_full()
@@ -111,6 +112,7 @@ impl Aurora {
                     .gap(px(6.0))
                     .flex_wrap()
                     .child(chip(track.quality_label(), theme))
+                    .when_some(self.output_label(), |el, l| el.child(chip(l, theme)))
                     .when_some(track.year, |el, y| el.child(chip(y.to_string(), theme)))
                     .when(!track.genre.is_empty(), |el| el.child(chip(track.genre.clone(), theme)))
                     .when(self.st.eq_enabled && !self.is_casting(), |el| {

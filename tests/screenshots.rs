@@ -5,7 +5,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, Page, Popover, bind_keys};
+use aurora_player::ui::{Aurora, ContextMenu, MenuOrigin, Page, Popover, SortKey, bind_keys};
 use gpui::{AppContext as _, HeadlessAppContext, px, size};
 
 fn composite(image: &image::RgbaImage) -> image::RgbaImage {
@@ -49,6 +49,17 @@ fn main() {
         ("08-menu", Page::Album(1)),
         ("09-multi-select", Page::Songs),
         ("10-multi-menu", Page::Songs),
+        ("14-smart", Page::Smart(0)),
+        ("15-smart-top", Page::Smart(3)),
+        ("16-smart-editor", Page::Smart(3)),
+        ("17-folders", Page::Folders),
+        ("18-folder", Page::Folders),
+        ("19-ratings", Page::Songs),
+        ("20-recently-added", Page::RecentlyAdded),
+        ("21-album-discs", Page::Albums),
+        ("22-compilation", Page::Albums),
+        ("23-new-smart", Page::Songs),
+        // Por último: o arraste abaixo parte da fila com a seleção desta captura.
         ("11-queue-select", Page::Queue),
     ];
     for (name, page) in shots {
@@ -65,7 +76,30 @@ fn main() {
                 app.popover = None;
                 app.menu = None;
                 app.selection.clear();
+                app.close_smart_editor(window, cx);
+                app.sort = (SortKey::Natural, true);
                 app.page = *page;
+                // Páginas que dependem de índices da biblioteca de demonstração.
+                let album = |title: &str| app.library.albums.iter().position(|a| a.title == title);
+                match *name {
+                    "18-folder" => {
+                        if let Some(i) = app.library.folders.iter().position(|f| f.name == "Aurora Boreal") {
+                            app.page = Page::Folder(i);
+                        }
+                    }
+                    "19-ratings" => app.sort = (SortKey::Rating, false),
+                    "21-album-discs" => {
+                        if let Some(i) = album("Ao Vivo") {
+                            app.page = Page::Album(i);
+                        }
+                    }
+                    "22-compilation" => {
+                        if let Some(i) = album("Verão 2000") {
+                            app.page = Page::Album(i);
+                        }
+                    }
+                    _ => {}
+                }
                 app.invalidate_rows();
                 // Espectro e cores fictícios para a foto.
                 for (i, b) in app.spectrum.bars.iter_mut().enumerate() {
@@ -97,9 +131,14 @@ fn main() {
                 if *name == "10-multi-menu" {
                     app.open_row_menu(2, gpui::point(px(620.0), px(330.0)), cx);
                 }
+                if *name == "16-smart-editor" {
+                    app.open_smart_editor(Some(3), window, cx);
+                }
+                if *name == "23-new-smart" {
+                    app.open_smart_editor(None, window, cx);
+                }
                 cx.notify();
             });
-            let _ = window;
         })
         .unwrap();
         cx.run_until_parked();
@@ -158,7 +197,7 @@ fn main() {
     composite(&image).save(dir.join("13-queue-dropped.png")).unwrap();
 
     // Editor de tags: uma faixa e o álbum inteiro (campos diferentes aparecem como "(vários)").
-    for (name, tracks) in [("14-tag-editor", vec![0]), ("15-tag-editor-bulk", vec![0, 1, 2, 3])] {
+    for (name, tracks) in [("25-tag-editor", vec![0]), ("26-tag-editor-bulk", vec![0, 1, 2, 3])] {
         cx.update_window(window.into(), |view, window, cx| {
             let entity = view.downcast::<Aurora>().unwrap();
             entity.update(cx, |app, cx| {
@@ -175,6 +214,47 @@ fn main() {
         let image = cx.capture_screenshot(window.into()).unwrap();
         composite(&image).save(dir.join(format!("{name}.png"))).unwrap();
     }
+
+    cx.update_window(window.into(), |view, _, cx| {
+        view.downcast::<Aurora>().unwrap().update(cx, |app, _| app.tags.editor = None);
+    })
+    .unwrap();
+
+    // Editor de regras com o menu de campo aberto (clique real no botão "Gênero").
+    cx.update_window(window.into(), |view, window, cx| {
+        let entity = view.downcast::<Aurora>().unwrap();
+        entity.update(cx, |app, cx| {
+            app.page = Page::Songs;
+            app.selection.clear();
+            app.open_smart_editor(None, window, cx);
+        });
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let at = point(px(420.0), px(412.0));
+    for event in [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseUp(MouseUpEvent {
+            button: MouseButton::Left,
+            position: at,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+        }),
+    ] {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    let image = cx.capture_screenshot(window.into()).unwrap();
+    composite(&image).save(dir.join("24-smart-dropdown.png")).unwrap();
 
     // Ponta a ponta (altera os arquivos de música!): `AURORA_E2E_TAGS=1`.
     if std::env::var_os("AURORA_E2E_TAGS").is_some() {
@@ -218,7 +298,17 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
         }
     };
 
-    // O editor em lote está aberto com o foco no Álbum: edita, Tab para "Artista do álbum", Enter salva.
+    // Editor em lote do primeiro álbum (foco no Álbum): edita, Tab para "Artista do álbum", Enter salva.
+    cx.update_window(window, |view, window, cx| {
+        view.downcast::<Aurora>().unwrap().update(cx, |app, cx| {
+            app.close_smart_editor(window, cx);
+            app.page = Page::Songs;
+            app.open_tag_editor(vec![0, 1, 2, 3], window, cx);
+        })
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let _ = cx.capture_screenshot(window);
     keys(cx, "end space d e l u x e tab l u n a enter");
     let edited = |app: &Aurora| {
         app.library.tracks.iter().filter(|t| t.album == "Neon Horizons deluxe" && t.album_artist == "luna").count()
@@ -231,7 +321,7 @@ fn e2e_tags_and_watch(cx: &mut HeadlessAppContext, window: gpui::AnyWindowHandle
     });
     cx.run_until_parked();
     let image = cx.capture_screenshot(window).unwrap();
-    composite(&image).save(dir.join("16-tags-saved.png")).unwrap();
+    composite(&image).save(dir.join("27-tags-saved.png")).unwrap();
     cx.update_window(window, |view, _, cx| view.downcast::<Aurora>().unwrap().update(cx, |app, cx| app.next(cx)))
         .unwrap();
     wait(cx, "faixa adiada gravada depois da troca", &|app| edited(app) == 4);

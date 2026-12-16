@@ -15,6 +15,7 @@ use std::time::{Duration, Instant, UNIX_EPOCH};
 use notify::event::{AccessKind, EventKind, ModifyKind, RenameMode};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
+use crate::formats::cue;
 use crate::library::{Track, is_audio, read_track};
 use crate::state::PersistedState;
 
@@ -27,21 +28,14 @@ pub fn is_image(path: &Path) -> bool {
         .is_some_and(|e| matches!(e.to_ascii_lowercase().as_str(), "jpg" | "jpeg" | "png" | "webp"))
 }
 
-fn is_cue(path: &Path) -> bool {
-    path.extension().and_then(|e| e.to_str()).is_some_and(|e| e.eq_ignore_ascii_case("cue"))
-}
-
-/// Arquivo real de uma faixa: faixas virtuais de CUE usam o caminho sintético `arquivo#n`.
-pub fn file_of(path: &Path) -> PathBuf {
-    let s = path.to_string_lossy();
-    if let Some((file, n)) = s.rsplit_once('#')
-        && !n.is_empty()
-        && n.chars().all(|c| c.is_ascii_digit())
-        && !path.exists()
-    {
-        return PathBuf::from(file);
-    }
-    path.to_path_buf()
+/// Arquivo novo que vira faixas virtuais (CUE embutido ou folha .cue na pasta): o reescaneamento
+/// completo é quem sabe dividi-lo.
+fn needs_cue_split(path: &Path) -> bool {
+    let sibling_cue = path
+        .parent()
+        .and_then(|d| fs::read_dir(d).ok())
+        .is_some_and(|entries| entries.filter_map(|e| e.ok()).any(|e| cue::is_cue(&e.path())));
+    sibling_cue || cue::embedded(path).is_some()
 }
 
 /// Caminhos tocados desde a última atualização.
@@ -208,7 +202,7 @@ pub fn relevant_tracks(tracks: &[Track], changes: &ChangeSet) -> Vec<Track> {
     tracks
         .iter()
         .filter(|t| {
-            let file = file_of(&t.path);
+            let file = t.file_path();
             file.ancestors().any(|a| touched.contains(a)) || file.parent().is_some_and(|d| image_dirs.contains(d))
         })
         .cloned()
@@ -232,16 +226,15 @@ pub fn compute_update(changes: &ChangeSet, relevant: &[Track], roots: &[PathBuf]
         changes.paths.iter().map(PathBuf::as_path).chain(changes.renames.iter().map(|(_, b)| b.as_path())).collect();
 
     // Arquivos com faixas virtuais (CUE) ou a própria folha de CUE: deixa para o reescaneamento.
-    let virtual_files: HashSet<PathBuf> =
-        relevant.iter().filter(|t| file_of(&t.path) != t.path).map(|t| file_of(&t.path)).collect();
-    if touched.iter().any(|p| is_cue(p) || virtual_files.contains(*p)) {
+    let virtual_files: HashSet<&Path> = relevant.iter().filter(|t| t.is_cue()).map(|t| t.file_path()).collect();
+    if touched.iter().any(|p| cue::is_cue(p) || virtual_files.contains(*p)) {
         up.full_rescan = true;
         return up;
     }
 
     for t in relevant {
-        let file = file_of(&t.path);
-        if !file.is_file() || !under_roots(&file) {
+        let file = t.file_path();
+        if !file.is_file() || !under_roots(file) {
             up.removed.push(t.path.clone());
         }
     }
@@ -277,6 +270,10 @@ pub fn compute_update(changes: &ChangeSet, relevant: &[Track], roots: &[PathBuf]
             && old.cover.as_ref().is_none_or(|c| c.exists())
         {
             continue;
+        }
+        if !known.contains_key(path.as_path()) && needs_cue_split(&path) {
+            up.full_rescan = true;
+            return up;
         }
         up.upserts.push(read_track(&path, modified, covers_dir, &mut folder_covers));
     }
@@ -363,6 +360,7 @@ pub fn merge_track(old: &Track, new: Track) -> Track {
     t.accent = new.accent;
     t.replay_gain_db = new.replay_gain_db;
     t.replay_gain_album_db = new.replay_gain_album_db;
+    t.compilation = new.compilation;
     t.modified = new.modified;
     if audio_same {
         t.peak = new.peak.or(old.peak);
@@ -379,6 +377,7 @@ pub fn merge_track(old: &Track, new: Track) -> Track {
 
 /// Aplica a atualização à lista de faixas (a ordem é refeita por `Library::from_tracks`).
 pub fn merge_update(tracks: Vec<Track>, up: &Update) -> Vec<Track> {
+    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
     let mut by_path: HashMap<PathBuf, Track> = tracks.into_iter().map(|t| (t.path.clone(), t)).collect();
     let mut moved: HashMap<&PathBuf, Track> = HashMap::new();
     for (from, to) in &up.renames {
@@ -392,14 +391,15 @@ pub fn merge_update(tracks: Vec<Track>, up: &Update) -> Vec<Track> {
     for new in &up.upserts {
         let t = match by_path.get(&new.path).or_else(|| moved.get(&new.path)) {
             Some(old) => merge_track(old, new.clone()),
-            None => new.clone(),
+            // Faixa nova: entra agora em "Adicionadas recentemente".
+            None => Track { added: now, ..new.clone() },
         };
         by_path.insert(t.path.clone(), t);
     }
     by_path.into_values().collect()
 }
 
-/// Leva favoritos, contagens, recentes, playlists e a fila salva do caminho antigo para o novo.
+/// Leva favoritos, contagens, avaliações, recentes, playlists e a fila salva do caminho antigo para o novo.
 pub fn migrate_state(st: &mut PersistedState, renames: &[(PathBuf, PathBuf)]) {
     if renames.is_empty() {
         return;
@@ -414,6 +414,13 @@ pub fn migrate_state(st: &mut PersistedState, renames: &[(PathBuf, PathBuf)]) {
     for (from, to) in renames {
         if let Some(n) = st.play_counts.remove(from) {
             *st.play_counts.entry(to.clone()).or_insert(0) += n;
+        }
+        if let Some(r) = st.ratings.remove(from) {
+            st.ratings.insert(to.clone(), r);
+        }
+        if let Some(at) = st.last_played.remove(from) {
+            let e = st.last_played.entry(to.clone()).or_insert(at);
+            *e = (*e).max(at);
         }
     }
     st.recent.iter_mut().for_each(fix);
@@ -541,7 +548,7 @@ mod tests {
     fn cue_changes_ask_for_full_rescan() {
         let dir = temp_dir("watch-cue");
         let flac = dir.join("disco.flac");
-        let virt = Track { path: PathBuf::from(format!("{}#1", flac.display())), ..Default::default() };
+        let virt = Track { path: cue::virtual_path(&flac, 1), source_path: Some(flac.clone()), ..Default::default() };
         let up = compute_update(
             &changes(&[&flac]),
             &relevant_tracks(&[virt], &changes(&[&flac])),
@@ -561,6 +568,8 @@ mod tests {
         st.play_counts.insert(a.clone(), 5);
         st.play_counts.insert(b.clone(), 2);
         st.recent = vec![c.clone(), a.clone()];
+        st.ratings.insert(a.clone(), 4);
+        st.last_played.insert(a.clone(), 100);
         st.last_queue = vec![a.clone()];
         st.playlists.push(crate::state::Playlist { name: "P".into(), tracks: vec![c.clone(), a.clone()] });
         migrate_state(&mut st, &[(a.clone(), b.clone())]);
@@ -568,6 +577,7 @@ mod tests {
         assert_eq!(st.play_counts.get(&b), Some(&7));
         assert_eq!(st.play_counts.get(&a), None);
         assert_eq!(st.recent, vec![c.clone(), b.clone()]);
+        assert_eq!((st.ratings.get(&b), st.last_played.get(&b)), (Some(&4), Some(&100)));
         assert_eq!(st.last_queue, vec![b.clone()]);
         assert_eq!(st.playlists[0].tracks, vec![c, b]);
     }
