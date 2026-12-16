@@ -5,6 +5,7 @@ mod dnd;
 mod input;
 mod now_playing;
 mod online;
+mod output_menu;
 mod overlays;
 mod pages;
 mod player_bar;
@@ -173,6 +174,7 @@ pub enum Popover {
     Sleep,
     Equalizer,
     Cast,
+    Output,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -272,6 +274,7 @@ pub struct Aurora {
     pub sleep: Option<SleepTimer>,
     pub toast: Option<(String, Instant)>,
     pub cast: crate::cast::CastState,
+    pub audio_out: output_menu::OutputUi,
 
     pub accent: Hsla,
     pub target_accent: Hsla,
@@ -289,7 +292,7 @@ pub struct Aurora {
 impl Aurora {
     pub fn new(window: &mut Window, cx: &mut Context<Self>) -> Self {
         let st = PersistedState::load();
-        let mut engine = AudioEngine::new();
+        let mut engine = AudioEngine::with_output(st.output_device.clone(), st.bit_perfect);
         engine.set_volume(if st.muted { 0.0 } else { st.volume });
         engine.set_speed(st.speed);
         engine.params.set_enabled(st.eq_enabled);
@@ -364,6 +367,7 @@ impl Aurora {
             sleep: None,
             toast: None,
             cast: Default::default(),
+            audio_out: Default::default(),
             accent,
             target_accent: accent,
             window_title: String::new(),
@@ -380,6 +384,10 @@ impl Aurora {
         app.media = SystemMedia::new(platform_hwnd(window));
         if let Some(err) = app.engine.device_error.clone() {
             app.notify_toast(format!("Sem saída de áudio: {err}"));
+        } else if let (Some(wanted), Some(out)) = (&app.st.output_device, app.engine.output())
+            && out.fell_back
+        {
+            app.notify_toast(format!("“{wanted}” não está disponível · tocando em {}", out.device));
         }
 
         // Retoma a última faixa (pausada, na mesma posição).
@@ -710,7 +718,8 @@ impl Aurora {
         let Some(next) = peek.next(false) else { return };
         let Some(next_track) = self.library.tracks.get(next) else { return };
         let same_album = self.library.tracks[now].album_key() == next_track.album_key() && !next_track.album.is_empty();
-        let cf = self.st.crossfade_secs;
+        // Bit-perfect não mistura duas faixas: só gapless.
+        let cf = if self.st.bit_perfect { 0.0 } else { self.st.crossfade_secs };
         let use_crossfade = cf > 0.0
             && !(self.st.crossfade_skip_album && same_album)
             && next != now
@@ -737,7 +746,8 @@ impl Aurora {
         } else if remaining < 6_000 {
             let path = next_track.path.clone();
             match self.engine.queue_gapless(&path, self.gain_for(next)) {
-                Ok(()) => self.transition = Some(Transition::Gapless(next)),
+                Ok(true) => self.transition = Some(Transition::Gapless(next)),
+                Ok(false) => self.transition = Some(Transition::Failed),
                 Err(err) => {
                     log::warn!("não foi possível pré-carregar a próxima faixa: {err:#}");
                     self.transition = Some(Transition::Failed);
@@ -1512,6 +1522,7 @@ impl Aurora {
 
     fn tick(&mut self, cx: &mut Context<Self>) {
         let mut changed = self.cast_tick(cx);
+        changed |= self.output_tick(cx);
 
         // Transmitindo, o motor local fica parado: eventos dele não avançam a fila.
         match self.engine.poll().filter(|_| !self.is_casting()) {

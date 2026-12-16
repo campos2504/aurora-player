@@ -27,6 +27,9 @@ impl Aurora {
         let fav = idx.is_some_and(|i| self.is_favorite(i));
         let volume = if self.st.muted { 0.0 } else { self.st.volume };
         let volume = self.cast_volume().unwrap_or(volume);
+        // Bit-perfect: o ganho digital fica fixo em 100% (o volume é ajustado no DAC).
+        let fixed_volume = self.st.bit_perfect && !self.is_casting();
+        let volume = if fixed_volume && volume > 0.0 { 1.0 } else { volume };
         let vol_icon = if volume == 0.0 {
             Icon::VolumeX
         } else if volume < 0.5 {
@@ -194,8 +197,11 @@ impl Aurora {
             div().flex().flex_col().flex_1().min_w_0().max_w(px(640.0)).gap(px(4.0)).child(controls).child(progress);
 
         // ── direita: ações e volume
-        let speed_label =
-            if (self.st.speed - 1.0).abs() < 0.01 { None } else { Some(format!("{:.2}×", self.st.speed)) };
+        let speed_label = if (self.st.speed - 1.0).abs() < 0.01 || self.st.bit_perfect {
+            None
+        } else {
+            Some(format!("{:.2}×", self.st.speed))
+        };
         let right = div()
             .flex()
             .items_center()
@@ -278,24 +284,51 @@ impl Aurora {
                         cx.notify()
                     })),
             )
-            .child(icon_button("btn-mute", vol_icon, 16.0, theme.text_muted, theme).on_click(cx.listener(
-                |this, _, _, cx| {
-                    this.toggle_mute();
-                    cx.notify()
-                },
-            )))
+            .child(
+                icon_button("btn-mute", vol_icon, 16.0, on(self.popover == Some(Popover::Output)), theme)
+                    .tip("Mudo · clique direito: saída de áudio")
+                    .on_click(cx.listener(|this, _, _, cx| {
+                        this.toggle_mute();
+                        cx.notify()
+                    }))
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_output_menu(cx);
+                            cx.stop_propagation();
+                            cx.notify()
+                        }),
+                    ),
+            )
             .child(
                 div()
                     .id("volume")
                     .w(px(96.0))
+                    .when(fixed_volume, |el| el.opacity(0.45))
                     .on_mouse_down(
                         MouseButton::Left,
-                        cx.listener(|this, ev: &MouseDownEvent, _, cx| {
-                            this.begin_drag(Drag::Volume, ev.position, cx);
+                        cx.listener(move |this, ev: &MouseDownEvent, _, cx| {
+                            if fixed_volume {
+                                this.notify_toast("Modo bit-perfect: ajuste o volume no DAC ou amplificador");
+                            } else {
+                                this.begin_drag(Drag::Volume, ev.position, cx);
+                            }
                             cx.stop_propagation();
+                            cx.notify()
                         }),
                     )
-                    .on_scroll(cx.listener(|this, ev: &gpui::ScrollEvent, _, cx| {
+                    .on_mouse_down(
+                        MouseButton::Right,
+                        cx.listener(|this, _, _, cx| {
+                            this.open_output_menu(cx);
+                            cx.stop_propagation();
+                            cx.notify()
+                        }),
+                    )
+                    .on_scroll(cx.listener(move |this, ev: &gpui::ScrollEvent, _, cx| {
+                        if fixed_volume {
+                            return;
+                        }
                         let dy = ev.delta.pixel_delta(px(20.0)).y / px(1.0);
                         this.set_volume(this.cast_volume().unwrap_or(this.st.volume) + dy * 0.002);
                         cx.notify()

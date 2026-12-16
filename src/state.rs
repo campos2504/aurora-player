@@ -48,6 +48,10 @@ pub struct PersistedState {
     pub dynamic_accent: bool,
     /// Buscar letras e capas que faltam na internet (LRCLIB, iTunes, MusicBrainz).
     pub online_metadata: bool,
+    /// Dispositivo de saída escolhido, pelo nome (`None` = padrão do sistema).
+    pub output_device: Option<String>,
+    /// Sem EQ, normalização, crossfade, velocidade nem volume digital; stream na taxa da faixa.
+    pub bit_perfect: bool,
     pub playlists: Vec<Playlist>,
     pub favorites: HashSet<PathBuf>,
     pub play_counts: HashMap<PathBuf, u32>,
@@ -75,6 +79,8 @@ impl Default for PersistedState {
             eq_preset: "Flat".into(),
             dynamic_accent: true,
             online_metadata: true,
+            output_device: None,
+            bit_perfect: false,
             playlists: Vec::new(),
             favorites: HashSet::new(),
             play_counts: HashMap::new(),
