@@ -20,6 +20,8 @@ pub struct Theme {
     pub base: Hsla,
     pub menu: Hsla,
     pub danger: Hsla,
+    /// Texto e ícones sobre o destaque (botões primários, opção ativa).
+    pub on_accent: Hsla,
 }
 
 impl Theme {
@@ -38,6 +40,7 @@ impl Theme {
             base: hsla(240.0 / 360.0, 0.18, 0.065, 0.74),
             menu: hsla(240.0 / 360.0, 0.14, 0.13, 0.97),
             danger: hsla(0.0, 0.75, 0.62, 1.0),
+            on_accent: hsla(0.0, 0.0, 0.06, 1.0),
         }
     }
 

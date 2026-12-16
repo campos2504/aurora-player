@@ -77,21 +77,7 @@ impl<S: Source> Iterator for DspSource<S> {
 }
 
 impl<S: Source> Source for DspSource<S> {
-    fn current_span_len(&self) -> Option<usize> {
-        self.inner.current_span_len()
-    }
-
-    fn channels(&self) -> ChannelCount {
-        self.inner.channels()
-    }
-
-    fn sample_rate(&self) -> SampleRate {
-        self.inner.sample_rate()
-    }
-
-    fn total_duration(&self) -> Option<Duration> {
-        self.inner.total_duration()
-    }
+    formats::delegate_source!(inner: current_span_len, channels, sample_rate, total_duration);
 
     fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
         let result = self.inner.try_seek(pos);
@@ -128,7 +114,7 @@ pub struct AudioEngine {
     _sink: Option<MixerDeviceSink>,
     decks: Vec<Deck>,
     active: usize,
-    pub params: Arc<DspParams>,
+    params: Arc<DspParams>,
     pub analyzer: Arc<Analyzer>,
     next_generation: u64,
     current: Option<Item>,
@@ -225,6 +211,11 @@ impl AudioEngine {
 
     /// A thread de áudio está consumindo o mixer: sem aviso de perda e com batimento recente
     /// (logo depois de abrir, ainda sem batimento, damos um segundo de tolerância).
+    /// Parâmetros de DSP lidos pela thread de áudio (para o [`crate::equalizer::Equalizer`]).
+    pub fn dsp_params(&self) -> Arc<DspParams> {
+        self.params.clone()
+    }
+
     pub fn stream_alive(&self) -> bool {
         let lost = self.lost.load(Ordering::Acquire);
         if self.mixer.is_none() || (lost != 0 && lost == self.stream_generation) {

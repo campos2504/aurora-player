@@ -9,6 +9,33 @@ pub mod cue;
 pub mod dsd;
 pub mod segment;
 
+/// Repassa métodos de `rodio::Source` para a fonte embrulhada no campo `$inner`
+/// (os que a embalagem não muda). Ex.: `delegate_source!(inner: channels, sample_rate);`
+macro_rules! delegate_source {
+    ($inner:ident: $($method:ident),+ $(,)?) => { $($crate::formats::delegate_source!(@ $inner $method);)+ };
+    (@ $inner:ident channels) => {
+        fn channels(&self) -> rodio::ChannelCount {
+            self.$inner.channels()
+        }
+    };
+    (@ $inner:ident sample_rate) => {
+        fn sample_rate(&self) -> rodio::SampleRate {
+            self.$inner.sample_rate()
+        }
+    };
+    (@ $inner:ident current_span_len) => {
+        fn current_span_len(&self) -> Option<usize> {
+            self.$inner.current_span_len()
+        }
+    };
+    (@ $inner:ident total_duration) => {
+        fn total_duration(&self) -> Option<std::time::Duration> {
+            self.$inner.total_duration()
+        }
+    };
+}
+pub(crate) use delegate_source;
+
 use std::fs::File;
 use std::io::BufReader;
 use std::path::{Path, PathBuf};
@@ -72,11 +99,14 @@ impl From<&Media> for Media {
 /// já posicionado no início dele e limitado ao fim.
 pub fn open(media: &Media) -> Result<BoxedSource> {
     let source = open_file(&media.file)?;
-    if media.is_segment() {
-        Ok(Box::new(Segment::new(source, media.start, media.end)?))
-    } else {
-        Ok(source)
-    }
+    if media.is_segment() { Ok(Box::new(Segment::new(source, media.start, media.end)?)) } else { Ok(source) }
+}
+
+/// Extensão do arquivo em minúsculas (base de todas as decisões de formato por extensão:
+/// `library::AUDIO_EXTENSIONS` diz o que toca localmente, `cast::server::content_type` o que
+/// o Chromecast aceita e `dsd::is_dsd` quando o decodificador é o nosso).
+pub fn extension(path: &Path) -> Option<String> {
+    path.extension().and_then(|e| e.to_str()).map(str::to_ascii_lowercase)
 }
 
 /// Decodificador do arquivo inteiro, escolhido pela extensão.
@@ -92,8 +122,8 @@ pub fn open_file(path: &Path) -> Result<BoxedSource> {
         .with_byte_len(len)
         .with_seekable(true)
         .with_gapless(true);
-    if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-        builder = builder.with_hint(&ext.to_ascii_lowercase());
+    if let Some(ext) = extension(path) {
+        builder = builder.with_hint(&ext);
     }
     let decoder = builder.build().map_err(|e| anyhow!("formato não suportado: {e}"))?;
     Ok(Box::new(decoder))

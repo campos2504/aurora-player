@@ -14,12 +14,12 @@ impl Aurora {
         self.st.ratings.get(path).copied().unwrap_or(0)
     }
 
-    pub fn rating_of(&self, idx: usize) -> u8 {
+    pub fn rating_of(&self, idx: TrackIx) -> u8 {
         self.track(idx).map_or(0, |t| self.rating_of_path(&t.path))
     }
 
     /// Define a avaliação das faixas (0 remove).
-    pub fn set_rating(&mut self, tracks: &[usize], stars: u8) {
+    pub fn set_rating(&mut self, tracks: &[TrackIx], stars: u8) {
         let stars = stars.min(5);
         for &i in tracks {
             let Some(path) = self.track(i).map(|t| t.path.clone()) else { continue };
@@ -37,7 +37,7 @@ impl Aurora {
     pub fn render_stars(
         &self,
         id: impl Into<SharedString>,
-        tracks: Vec<usize>,
+        tracks: Vec<TrackIx>,
         size: f32,
         theme: &Theme,
         cx: &mut Context<Self>,
@@ -83,7 +83,7 @@ impl Aurora {
     }
 
     /// Linha "Avaliação ★★★★★" do menu de contexto.
-    pub fn render_menu_rating(&self, tracks: &[usize], theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
+    pub fn render_menu_rating(&self, tracks: &[TrackIx], theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         div()
             .flex()
             .items_center()

@@ -10,12 +10,13 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
-use std::time::{Duration, Instant, UNIX_EPOCH};
+use std::time::{Duration, Instant};
 
 use notify::event::{AccessKind, EventKind, ModifyKind, RenameMode};
 use notify::{RecommendedWatcher, RecursiveMode, Watcher};
 
 use crate::formats::cue;
+use crate::fsutil::mtime_secs;
 use crate::library::{Track, is_audio, read_track};
 use crate::state::PersistedState;
 
@@ -209,14 +210,6 @@ pub fn relevant_tracks(tracks: &[Track], changes: &ChangeSet) -> Vec<Track> {
         .collect()
 }
 
-pub fn mtime(path: &Path) -> u64 {
-    fs::metadata(path)
-        .and_then(|m| m.modified())
-        .ok()
-        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
-        .map_or(0, |d| d.as_secs())
-}
-
 /// Confere o disco e monta a atualização (bloqueante: rode em segundo plano).
 pub fn compute_update(changes: &ChangeSet, relevant: &[Track], roots: &[PathBuf], covers_dir: &Path) -> Update {
     let mut up = Update { full_rescan: changes.rescan, ..Default::default() };
@@ -263,7 +256,7 @@ pub fn compute_update(changes: &ChangeSet, relevant: &[Track], roots: &[PathBuf]
     }
     let mut folder_covers = HashMap::new();
     for (path, force) in candidates {
-        let modified = mtime(&path);
+        let modified = mtime_secs(&path);
         if let Some(old) = known.get(path.as_path())
             && !force
             && old.modified == modified
@@ -377,7 +370,7 @@ pub fn merge_track(old: &Track, new: Track) -> Track {
 
 /// Aplica a atualização à lista de faixas (a ordem é refeita por `Library::from_tracks`).
 pub fn merge_update(tracks: Vec<Track>, up: &Update) -> Vec<Track> {
-    let now = std::time::SystemTime::now().duration_since(UNIX_EPOCH).map_or(0, |d| d.as_secs());
+    let now = crate::clock::now_secs();
     let mut by_path: HashMap<PathBuf, Track> = tracks.into_iter().map(|t| (t.path.clone(), t)).collect();
     let mut moved: HashMap<&PathBuf, Track> = HashMap::new();
     for (from, to) in &up.renames {
@@ -457,7 +450,7 @@ mod tests {
             .map(|e| e.into_path())
             .collect();
         files.sort();
-        files.iter().map(|p| read_track(p, mtime(p), covers, &mut cache)).collect()
+        files.iter().map(|p| read_track(p, mtime_secs(p), covers, &mut cache)).collect()
     }
 
     fn update(tracks: Vec<Track>, changes: &ChangeSet, roots: &[PathBuf], covers: &Path) -> (Vec<Track>, Update) {

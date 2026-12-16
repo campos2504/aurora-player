@@ -40,9 +40,7 @@ const CHUNK_BYTES: u64 = 8192;
 const SILENCE: u8 = 0x69;
 
 pub fn is_dsd(path: &Path) -> bool {
-    path.extension()
-        .and_then(|e| e.to_str())
-        .is_some_and(|e| e.eq_ignore_ascii_case("dsf") || e.eq_ignore_ascii_case("dff"))
+    matches!(super::extension(path).as_deref(), Some("dsf" | "dff"))
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -215,10 +213,7 @@ fn probe_dff<R: Read + Seek>(r: &mut R) -> Result<DsdInfo> {
                         b"CMPR" => {
                             let kind = read_bytes::<4>(r)?;
                             if &kind != b"DSD " {
-                                bail!(
-                                    "DFF comprimido ({}) não suportado",
-                                    String::from_utf8_lossy(&kind).trim()
-                                );
+                                bail!("DFF comprimido ({}) não suportado", String::from_utf8_lossy(&kind).trim());
                             }
                         }
                         _ => {}
@@ -730,7 +725,8 @@ mod tests {
         // 1 kHz a −6 dB (metade da modulação) no canal esquerdo; 3 kHz mais baixo no direito.
         let left = modulate(DSD64_RATE, 0.6, 1000.0, 0.5);
         let right = modulate(DSD64_RATE, 0.6, 3000.0, 0.25);
-        for file in [make_dsf(DSD64_RATE, &[left.clone(), right.clone()]), make_dff(DSD64_RATE, &[left, right], b"DSD ")]
+        for file in
+            [make_dsf(DSD64_RATE, &[left.clone(), right.clone()]), make_dff(DSD64_RATE, &[left, right], b"DSD ")]
         {
             let src = DsdSource::new(Cursor::new(file)).unwrap();
             assert_eq!(src.sample_rate().get(), 88_200);
@@ -799,7 +795,12 @@ mod tests {
             let src = DsdSource::new(Cursor::new(file)).unwrap();
             let n = src.count();
             let elapsed = start.elapsed().as_secs_f64();
-            println!("DSD{}: {secs} s em {:.3} s → {:.0}× tempo real ({n} amostras)", 64 * multiple, elapsed, secs / elapsed);
+            println!(
+                "DSD{}: {secs} s em {:.3} s → {:.0}× tempo real ({n} amostras)",
+                64 * multiple,
+                elapsed,
+                secs / elapsed
+            );
             // Sem otimização (debug) o código do próprio crate fica ~20× mais lento.
             if multiple == 1 && !cfg!(debug_assertions) {
                 assert!(secs / elapsed > 20.0);
