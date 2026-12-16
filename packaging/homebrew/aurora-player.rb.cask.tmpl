@@ -1,0 +1,39 @@
+cask "aurora-player" do
+  version "@VERSION@"
+  sha256 "@SHA256_MACOS@"
+
+  url "https://github.com/campos2504/aurora-player/releases/download/v#{version}/Aurora-#{version}-macOS-universal.dmg"
+  name "Aurora"
+  desc "Universal, modern and glassy music player built with Rust and GPUI"
+  homepage "https://github.com/campos2504/aurora-player"
+
+  livecheck do
+    url :url
+    strategy :github_latest
+  end
+
+  depends_on :macos
+
+  app "Aurora.app"
+
+  # The app is only ad-hoc signed (not notarized by Apple). Without this, Gatekeeper
+  # blocks the first launch until it is allowed in System Settings → Privacy & Security.
+  postflight_steps do
+    run "/usr/bin/xattr",
+        args:           ["-dr", "com.apple.quarantine", "{{appdir}}/Aurora.app"],
+        must_succeed:   false,
+        writable_paths: ["Aurora.app"],
+        writable_base:  :appdir
+  end
+
+  zap trash: [
+    "~/Library/Application Support/aurora-player",
+    "~/Library/Caches/aurora-player",
+    "~/Library/Saved Application State/dev.aurora.player.savedState",
+  ]
+
+  caveats <<~EOS
+    Aurora is not notarized by Apple. This cask removes the quarantine attribute
+    from #{appdir}/Aurora.app after installing so that it opens normally.
+  EOS
+end
