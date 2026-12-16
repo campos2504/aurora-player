@@ -13,12 +13,13 @@ Player de música universal para **macOS, Windows e Linux**, feito em **Rust + [
 ## Recursos
 
 **Reprodução**
-- MP3, FLAC, OGG/Vorbis, AAC/M4A, ALAC, WAV, AIFF, CAF, MKA (decodificação via Symphonia)
+- MP3, FLAC, OGG/Vorbis, AAC/M4A, ALAC, WAV, AIFF, CAF, MKA (decodificação via Symphonia; Opus, WavPack, APE e Musepack ainda não)
+- **Gapless de verdade** (a próxima faixa é preparada antes do fim da atual) e **crossfade** de 2 a 12 s, com opção de não fundir faixas do mesmo álbum
+- **Normalização de volume** por faixa ou por álbum: usa tags ReplayGain e, sem elas, mede a loudness (EBU R128) em segundo plano
 - Tocar/pausar, anterior/próxima (anterior volta ao início se passaram mais de 3 s), seek arrastável, volume com curva perceptual, mudo e roda do mouse
 - Aleatório (mantém a faixa atual e restaura a ordem original), repetir desligado/tudo/uma
 - Velocidade de 0,5× a 2×
 - **Equalizador de 10 bandas** (biquads RBJ) com 13 presets, pré-amplificação e limitador suave anti-clipping
-- **ReplayGain** (normalização de volume por faixa)
 - Timer de sono (15 min a 2 h, ou ao fim da faixa)
 - Retoma a última sessão (fila, faixa e posição)
 
@@ -29,11 +30,14 @@ Player de música universal para **macOS, Windows e Linux**, feito em **Rust + [
 - Busca instantânea sem acentos ("cancao" encontra "Canção"); Enter toca o primeiro resultado
 - Ordenação por título, artista, álbum, reproduções e duração
 - Arrastar e soltar pastas/arquivos na janela
+- **Seleção múltipla** (⌘/Ctrl+clique, Shift+clique, ⌘/Ctrl+A, setas) e ações em lote
+- **Letras e capas da internet** quando faltam (LRCLIB, iTunes, MusicBrainz/Cover Art Archive), com cache e opção para desligar
 
 **Playlists e fila**
 - Criar, renomear e excluir playlists, reordenar, salvar qualquer lista como playlist
 - Importar/exportar **M3U/M3U8**
-- Fila com "tocar em seguida", "adicionar à fila", mover, remover e limpar próximas
+- Fila com "tocar em seguida", "adicionar à fila", remover e limpar próximas
+- **Arrastar para reordenar** a fila e as playlists, e arrastar faixas para uma playlist da barra lateral
 - Contador de reproduções e histórico
 
 **Interface**
@@ -42,7 +46,8 @@ Player de música universal para **macOS, Windows e Linux**, feito em **Rust + [
 - Tela "Tocando agora" com capa grande, **letra sincronizada** (`.lrc` ao lado do arquivo ou letra embutida; clique num verso para pular até ele) e **visualizador de espectro** (FFT)
 - Listas virtualizadas, que ficam leves mesmo com dezenas de milhares de faixas
 
-**Integração com o sistema**
+**Transmissão e sistema**
+- **Chromecast / Google Cast**: escolha o aparelho no botão de transmissão da barra do player (EQ, crossfade e normalização não se aplicam durante a transmissão; ALAC/AIFF/CAF/MKA não são suportados pelo Chromecast)
 - Teclas de mídia e painel "Tocando agora" do SO: MPRemoteCommandCenter (macOS), SMTC (Windows), MPRIS (Linux)
 
 ## Atalhos
@@ -105,6 +110,9 @@ src/
   audio.rs      motor de áudio (rodio/cpal + cadeia de DSP)
   dsp.rs        equalizador, ganho, limitador, analisador e espectro (FFT)
   library.rs    varredura, tags (lofty), capas, cor dominante, índices
+  loudness.rs   medição EBU R128 e ganho de normalização
+  online.rs     letras (LRCLIB) e capas (iTunes, MusicBrainz) da internet
+  cast/         Chromecast: descoberta mDNS, protocolo CASTV2, servidor HTTP local
   queue.rs      fila, aleatório e repetição
   lyrics.rs     parser de LRC e letras embutidas
   media.rs      teclas de mídia / Now Playing do SO (souvlaki)

@@ -70,7 +70,6 @@ fn main() {
                 // Espectro e cores fictícios para a foto.
                 for (i, b) in app.spectrum.bars.iter_mut().enumerate() {
                     let x = i as f32 / 64.0;
-                    let _ = &x;
                     *b = (0.85 - x * 0.55) * (0.65 + 0.35 * (i as f32 * 0.9).sin().abs());
                 }
                 app.accent = app.target_accent;
@@ -79,9 +78,10 @@ fn main() {
                     app.apply_preset("Rock");
                     app.popover = Some(Popover::Equalizer);
                 }
-                if *name == "08-menu" {
-                    app.refresh_rows();
-                    let first = app.rows[0];
+                app.refresh_rows();
+                if *name == "08-menu"
+                    && let Some(&first) = app.rows.first()
+                {
                     app.menu = Some(ContextMenu {
                         position: gpui::point(px(620.0), px(380.0)),
                         tracks: vec![first],
