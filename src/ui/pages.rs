@@ -341,8 +341,9 @@ impl Aurora {
 
     fn render_track_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
-        let Some(&idx) = self.rows.get(row) else { return div().into_any_element() };
-        let t = &self.library.tracks[idx];
+        let Some((idx, t)) = self.rows.get(row).and_then(|&i| Some((i, self.library.tracks.get(i)?))) else {
+            return div().into_any_element();
+        };
         let playing_this = self.now.as_ref().is_some_and(|n| n.track == idx);
         let selected = self.selection.contains(row);
         let fav = self.st.favorites.contains(&t.path);
@@ -720,6 +721,7 @@ impl Aurora {
                     .child(pill_button("q-clear", Some(Icon::Trash), "Limpar próximas", false, theme).on_click(
                         cx.listener(|this, _, _, cx| {
                             this.queue.clear_upcoming();
+                            this.queue_changed();
                             this.selection.clear();
                             this.mark_dirty();
                             cx.notify()
@@ -763,8 +765,9 @@ impl Aurora {
 
     fn render_queue_row(&mut self, row: usize, cx: &mut Context<Self>) -> AnyElement {
         let theme = self.theme();
-        let Some(&idx) = self.queue.items.get(row) else { return div().into_any_element() };
-        let t = &self.library.tracks[idx];
+        let Some((_, t)) = self.queue.items.get(row).and_then(|&i| Some((i, self.library.tracks.get(i)?))) else {
+            return div().into_any_element();
+        };
         let current = self.queue.pos == Some(row);
         let past = self.queue.pos.is_some_and(|p| row < p);
         let hover = theme.glass_hover;
@@ -1157,6 +1160,7 @@ impl Aurora {
             .child(playback)
             .child(self.render_output_card(theme, cx))
             .child(self.render_internet_card(theme, cx))
+            .child(self.render_scrobble_card(theme, cx))
             .child(stats)
             .child(keys)
             .child(div().text_size(px(12.0)).text_color(theme.text_faint).child(format!(

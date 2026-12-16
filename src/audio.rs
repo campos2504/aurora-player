@@ -10,7 +10,7 @@ use std::fs::File;
 use std::io::BufReader;
 use std::path::Path;
 use std::sync::Arc;
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context as _, Result, anyhow};
@@ -26,6 +26,8 @@ struct DspSource<S: Source> {
     inner: S,
     processor: Processor,
     fader: Arc<Fader>,
+    /// Faixa pré-carregada que deixou de ser a próxima: termina na hora, sem tocar nada.
+    cancelled: Arc<AtomicBool>,
     channel: usize,
     gain: f32,
     gain_step: f32,
@@ -41,6 +43,9 @@ impl<S: Source> Iterator for DspSource<S> {
 
     #[inline]
     fn next(&mut self) -> Option<Self::Item> {
+        if self.cancelled.load(Ordering::Relaxed) {
+            return None;
+        }
         let sample = self.inner.next()?;
         let channels = self.inner.channels().get() as usize;
         let rate = self.inner.sample_rate().get();
@@ -112,9 +117,10 @@ struct Deck {
     fader: Arc<Fader>,
 }
 
-#[derive(Clone, Copy)]
+#[derive(Clone)]
 struct Item {
     generation: u64,
+    cancelled: Arc<AtomicBool>,
 }
 
 pub struct AudioEngine {
@@ -128,8 +134,10 @@ pub struct AudioEngine {
     current: Option<Item>,
     queued: Option<Item>,
     finished: Arc<AtomicU64>,
-    /// Deck que está saindo num crossfade e quando ele pode ser limpo.
-    fading_out: Option<(usize, Instant)>,
+    /// Deck que está saindo num crossfade; é limpo quando o fade chega a zero.
+    fading_out: Option<usize>,
+    /// Evento já detectado mas ainda não entregue (ex.: `Ended` logo após `Advanced`).
+    pending: Option<EngineEvent>,
     volume: f32,
     speed: f32,
     pub device_error: Option<String>,
@@ -177,6 +185,7 @@ impl AudioEngine {
             queued: None,
             finished: Arc::new(AtomicU64::new(0)),
             fading_out: None,
+            pending: None,
             volume: 1.0,
             speed: 1.0,
             device_error: None,
@@ -243,6 +252,7 @@ impl AudioEngine {
         self._sink = None;
         self.current = None;
         self.queued = None;
+        self.pending = None;
         self.fading_out = None;
         self.analyzer.clear();
         self.set_active(0);
@@ -346,11 +356,13 @@ impl AudioEngine {
         let decoder = Self::decode(path)?;
         let generation = self.next_generation;
         self.next_generation += 1;
+        let cancelled = Arc::new(AtomicBool::new(false));
         let d = &self.decks[deck];
         d.player.append(DspSource {
             inner: decoder,
             processor: Processor::new(self.params.clone(), self.analyzer.clone(), gain_db, deck as u8),
             fader: d.fader.clone(),
+            cancelled: cancelled.clone(),
             channel: 0,
             gain: d.fader.gain(),
             gain_step: 0.0,
@@ -361,7 +373,7 @@ impl AudioEngine {
         d.player.append(rodio::source::EmptyCallback::new(Box::new(move || {
             finished.fetch_max(generation, Ordering::AcqRel);
         })));
-        Ok(Item { generation })
+        Ok(Item { generation, cancelled })
     }
 
     fn deck(&self) -> Option<&Deck> {
@@ -389,7 +401,8 @@ impl AudioEngine {
             self.reset_deck(deck);
         }
         self.fading_out = None;
-        self.queued = None;
+        self.pending = None;
+        self.cancel_queued();
         self.analyzer.clear();
         let deck = self.active;
         let item = self.append(deck, path, gain_db)?;
@@ -445,8 +458,8 @@ impl AudioEngine {
 
         // Curva de potência constante aproximada: quem sai desce um pouco mais devagar.
         self.decks[old].fader.fade_to(0.0, secs * 1.1);
-        self.fading_out = Some((old, Instant::now() + Duration::from_secs_f32(secs * 1.1 + 0.3)));
-        self.queued = None;
+        self.fading_out = Some(old);
+        self.cancel_queued();
         self.current = Some(item);
         self.set_active(new);
         Ok(())
@@ -454,32 +467,52 @@ impl AudioEngine {
 
     /// Verifica fim de faixa e limpa decks que terminaram o fade. Chame com frequência.
     pub fn poll(&mut self) -> Option<EngineEvent> {
-        if let Some((deck, until)) = self.fading_out
-            && Instant::now() >= until
-        {
-            self.reset_deck(deck);
-            self.fading_out = None;
+        if let Some(deck) = self.fading_out {
+            // Pelo ganho real (não pelo relógio): pausar ou mudar a velocidade no meio
+            // do crossfade não corta a faixa que está saindo antes da hora.
+            let d = &self.decks[deck];
+            if (d.fader.gain() <= 0.0 && d.fader.target() <= 0.0) || d.player.empty() {
+                self.reset_deck(deck);
+                self.fading_out = None;
+            }
+        }
+        if let Some(event) = self.pending.take() {
+            return Some(event);
         }
         let done = self.finished.load(Ordering::Acquire);
-        let current = self.current?;
+        let current = self.current.clone()?;
         if done < current.generation {
             return None;
         }
         match self.queued.take() {
-            Some(next) if done < next.generation => {
-                self.current = Some(next);
+            Some(next) => {
+                self.current = Some(next.clone());
+                // A próxima também já acabou (faixa curtíssima ou UI travada): entrega os
+                // dois eventos em ordem, para a fila andar uma vez antes de terminar.
+                if done >= next.generation {
+                    self.current = None;
+                    self.pending = Some(EngineEvent::Ended);
+                }
                 Some(EngineEvent::Advanced)
             }
-            _ => {
+            None => {
                 self.current = None;
                 Some(EngineEvent::Ended)
             }
         }
     }
 
+    /// Desiste da faixa pré-carregada (a fila mudou). Ela termina sem tocar e o app
+    /// escolhe a próxima de novo quando a atual acabar.
+    pub fn cancel_queued(&mut self) {
+        if let Some(item) = self.queued.take() {
+            item.cancelled.store(true, Ordering::Relaxed);
+        }
+    }
+
     pub fn play(&self) {
         for (i, d) in self.decks.iter().enumerate() {
-            if i == self.active || self.fading_out.is_some_and(|(f, _)| f == i) {
+            if i == self.active || self.fading_out == Some(i) {
                 d.player.play();
             }
         }
@@ -498,8 +531,9 @@ impl AudioEngine {
         }
         self.analyzer.clear();
         self.current = None;
-        self.queued = None;
+        self.cancel_queued();
         self.fading_out = None;
+        self.pending = None;
     }
 
     pub fn is_loaded(&self) -> bool {
@@ -516,7 +550,7 @@ impl AudioEngine {
 
     pub fn seek(&mut self, pos: Duration) {
         // Durante um crossfade, buscar encerra a faixa que está saindo.
-        if let Some((deck, _)) = self.fading_out.take() {
+        if let Some(deck) = self.fading_out.take() {
             self.reset_deck(deck);
         }
         if !self.stream_alive() {

@@ -7,6 +7,10 @@ use std::time::Duration;
 use aurora_player::audio::AudioEngine;
 use rodio::cpal::traits::{DeviceTrait, HostTrait};
 
+/// Os testes rodam em série: no macOS, mudar a taxa do aparelho (bit-perfect) invalida os
+/// outros streams abertos nele.
+static SERIAL: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
 fn write_wav(name: &str, rate: u32, secs: f32) -> PathBuf {
     let path = std::env::temp_dir().join(format!("aurora-out-{}-{name}.wav", std::process::id()));
     let n = (rate as f32 * secs) as u32;
@@ -39,6 +43,7 @@ fn default_supports(rate: u32) -> bool {
 
 #[test]
 fn bit_perfect_follows_track_rate() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut engine = AudioEngine::with_output(None, true);
     if engine.device_error.is_some() {
         eprintln!("sem dispositivo de áudio; teste ignorado");
@@ -63,6 +68,7 @@ fn bit_perfect_follows_track_rate() {
 
 #[test]
 fn missing_device_falls_back_to_default() {
+    let _serial = SERIAL.lock().unwrap_or_else(|e| e.into_inner());
     let mut engine = AudioEngine::with_output(Some("Aurora — dispositivo que não existe".into()), false);
     if engine.device_error.is_some() {
         eprintln!("sem dispositivo de áudio; teste ignorado");
