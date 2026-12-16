@@ -1,12 +1,12 @@
 //! Estrutura da janela: fundo com brilho, barra lateral, cabeçalho e camadas sobrepostas.
 
 use gpui::{
-    AnyElement, Context, DispatchPhase, ExternalPaths, FontWeight, KeyDownEvent, MouseButton, MouseMoveEvent,
+    AnyElement, Context, DispatchPhase, Entity, ExternalPaths, Focusable, FontWeight, MouseButton, MouseMoveEvent,
     MouseUpEvent, Render, SharedString, Window, WindowControlArea, canvas, div, linear_color_stop, linear_gradient,
     prelude::*, px,
 };
 
-use super::input;
+use super::input::{InputStyle, TextInputEvent};
 use super::theme::Theme;
 use super::widgets::{icon, icon_button};
 use super::*;
@@ -71,7 +71,8 @@ impl Render for Aurora {
                 cx.notify()
             }))
             .on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
-                window.focus(&this.search.focus, cx);
+                window.focus(&this.search.input.focus_handle(cx), cx);
+                this.search.input.update(cx, |input, cx| input.select_all(window, cx));
                 if !this.page.is_track_list() && !matches!(this.page, Page::Albums | Page::Artists | Page::Genres) {
                     this.navigate(Page::Songs, cx);
                 }
@@ -106,6 +107,22 @@ impl Render for Aurora {
             .on_action(cx.listener(|this, _: &Quit, _, cx| {
                 this.persist();
                 cx.quit();
+            }))
+            // Só com o foco na janela (não num campo de texto, que pode não tratar essas teclas).
+            .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
+                if this.focus.is_focused(window) {
+                    this.select_all(cx)
+                }
+            }))
+            .on_action(cx.listener(|this, _: &SelectPrev, _, cx| this.step_selection(-1, false, cx)))
+            .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step_selection(1, false, cx)))
+            .on_action(cx.listener(|this, _: &ExtendPrev, _, cx| this.step_selection(-1, true, cx)))
+            .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.step_selection(1, true, cx)))
+            .on_action(cx.listener(|this, _: &PlaySelection, _, cx| this.play_selection(cx)))
+            .on_action(cx.listener(|this, _: &RemoveSelection, window, cx| {
+                if this.focus.is_focused(window) {
+                    this.remove_selection(cx)
+                }
             }))
             .on_mouse_down(
                 MouseButton::Left,
@@ -194,11 +211,19 @@ impl Aurora {
         };
 
         let mut playlists = div().flex().flex_col().gap(px(2.0));
+        let drop_bg = theme.accent_alpha(0.22);
+        let drop_border = theme.accent_alpha(0.7);
         for (i, pl) in self.st.playlists.iter().enumerate() {
             let selected = page == Page::Playlist(i);
             playlists = playlists.child(
                 nav_item(("pl", i), Icon::Playlist, pl.name.clone().into(), Some(pl.tracks.len()), selected, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Playlist(i), cx))),
+                    .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Playlist(i), cx)))
+                    // Soltar faixas arrastadas de qualquer lista adiciona-as a esta playlist.
+                    .drag_over::<DraggedTracks>(move |s, _, _, _| s.bg(drop_bg).border_1().border_color(drop_border))
+                    .on_drop(cx.listener(move |this, d: &DraggedTracks, _, cx| {
+                        this.add_to_playlist(i, &d.tracks);
+                        cx.notify();
+                    })),
             );
         }
 
@@ -339,13 +364,12 @@ impl Aurora {
     }
 
     fn render_search(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let focused = self.search.focus.is_focused(window);
+        let input = self.search.input.clone();
+        input.update(cx, |input, _| input.set_style(InputStyle::from_theme(theme)));
+        let focused = input.focus_handle(cx).is_focused(window);
         let empty = self.search.text.is_empty();
-        let caret_visible = focused;
         div()
             .id("search")
-            .key_context(input::CONTEXT)
-            .track_focus(&self.search.focus)
             .flex()
             .items_center()
             .gap(px(8.0))
@@ -359,88 +383,54 @@ impl Aurora {
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
-                    window.focus(&this.search.focus, cx);
+                    window.focus(&this.search.input.focus_handle(cx), cx);
                     cx.stop_propagation();
                 }),
             )
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                let ks = &ev.keystroke;
-                if ks.modifiers.control || ks.modifiers.platform {
-                    return;
-                }
-                if let Some(ch) = &ks.key_char
-                    && this.search.insert(ch)
-                {
-                    this.on_search_changed(cx);
-                    cx.stop_propagation();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &input::Backspace, _, cx| {
-                if this.search.backspace() {
-                    this.on_search_changed(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &input::DeleteWord, _, cx| {
-                if this.search.delete_word() {
-                    this.on_search_changed(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &input::Clear, _, cx| {
-                this.search.text.clear();
-                this.on_search_changed(cx);
-            }))
-            .on_action(cx.listener(|this, _: &input::Space, _, cx| {
-                this.search.insert(" ");
-                this.on_search_changed(cx);
-            }))
-            .on_action(cx.listener(|this, _: &input::Paste, _, cx| {
-                if let Some(text) = cx.read_from_clipboard().and_then(|c| c.text()) {
-                    this.search.insert(&text.replace('\n', " "));
-                    this.on_search_changed(cx);
-                }
-            }))
-            .on_action(cx.listener(|this, _: &input::Cancel, window, cx| {
-                this.search.text.clear();
-                this.on_search_changed(cx);
-                window.focus(&this.focus, cx);
-            }))
-            .on_action(cx.listener(|this, _: &input::Confirm, window, cx| {
-                // Enter toca o primeiro resultado.
-                this.refresh_rows();
-                if this.page.is_track_list() && !this.rows.is_empty() {
-                    let rows = this.rows.clone();
-                    this.play_list(rows, 0, cx);
-                }
-                window.focus(&this.focus, cx);
-            }))
-            .on_action(cx.listener(|_, _: &input::Swallow, _, _| {}))
             .child(icon(Icon::Search, 15.0, if focused { theme.accent } else { theme.text_faint }))
-            .child(
-                div()
-                    .flex_1()
-                    .min_w_0()
-                    .flex()
-                    .items_center()
-                    .overflow_hidden()
-                    .text_size(px(13.0))
-                    .whitespace_nowrap()
-                    .when(empty, |el| {
-                        el.when(caret_visible, |el| el.child(caret(theme)))
-                            .child(div().text_color(theme.text_faint).truncate().child(self.search.placeholder.clone()))
-                    })
-                    .when(!empty, |el| {
-                        el.child(div().child(self.search.text.clone())).when(caret_visible, |el| el.child(caret(theme)))
-                    }),
-            )
+            .child(div().flex_1().min_w_0().h_full().flex().text_size(px(13.0)).child(input))
             .when(!empty, |el| {
                 el.child(icon_button("search-clear", Icon::X, 12.0, theme.text_muted, theme).size(px(22.0)).on_click(
-                    cx.listener(|this, _, _, cx| {
-                        this.search.text.clear();
-                        this.on_search_changed(cx);
+                    cx.listener(|this, _, window, cx| {
+                        this.clear_search(window, cx);
                         cx.stop_propagation();
                     }),
                 ))
             })
+    }
+
+    pub fn on_search_event(
+        &mut self,
+        input: &Entity<TextInput>,
+        event: &TextInputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TextInputEvent::Changed => {
+                self.search.text = input.read(cx).text().to_string();
+                self.on_search_changed(cx);
+            }
+            TextInputEvent::Confirm => {
+                // Enter toca o primeiro resultado.
+                self.refresh_rows();
+                if self.page.is_track_list() && !self.rows.is_empty() {
+                    let rows = self.rows.clone();
+                    self.play_list(rows, 0, cx);
+                }
+                window.focus(&self.focus, cx);
+            }
+            TextInputEvent::Cancel => {
+                self.clear_search(window, cx);
+                window.focus(&self.focus, cx);
+            }
+        }
+    }
+
+    fn clear_search(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        self.search.input.update(cx, |input, cx| input.set_text("", window, cx));
+        self.search.text.clear();
+        self.on_search_changed(cx);
     }
 
     fn on_search_changed(&mut self, cx: &mut Context<Self>) {
@@ -610,12 +600,17 @@ impl Aurora {
             }
             ModalKind::DeletePlaylist(_) => ("", String::new()),
         };
-        let mut input = TextInput::new(cx.focus_handle(), placeholder);
-        input.text = text;
-        window.focus(&input.focus, cx);
+        let style = InputStyle::from_theme(&self.theme());
+        let input = cx.new(|cx| TextInput::new(placeholder, style, cx));
+        input.update(cx, |input, cx| input.set_text(text, window, cx));
+        // A confirmação de exclusão não tem campo: o foco fica na raiz (Esc fecha pelo `Back`).
+        if !matches!(kind, ModalKind::DeletePlaylist(_)) {
+            window.focus(&input.focus_handle(cx), cx);
+        }
+        let sub = cx.subscribe_in(&input, window, Self::on_modal_event);
         self.menu = None;
         self.popover = None;
-        self.modal = Some(Modal { kind, input });
+        self.modal = Some(Modal { kind, input, _sub: sub });
         cx.notify();
     }
 }
@@ -633,10 +628,6 @@ fn drag_region() -> gpui::Div {
             window.start_window_move();
         }
     })
-}
-
-pub fn caret(theme: &Theme) -> impl IntoElement {
-    div().w(px(1.5)).h(px(16.0)).bg(theme.accent).rounded_full()
 }
 
 fn brand(theme: &Theme) -> impl IntoElement {

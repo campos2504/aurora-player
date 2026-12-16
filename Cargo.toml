@@ -31,9 +31,14 @@ dirs = "6"
 rand = "0.9"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
-mdns-sd = "0.23.0"
-tiny_http = "0.12.0"
-native-tls = "0.2.18"
+unicode-segmentation = "1.12"
+ebur128 = "0.1"
+# Letras e capas da internet (LRCLIB, iTunes, MusicBrainz). TLS em Rust puro (rustls + ring), sem OpenSSL.
+ureq = { version = "3", default-features = false, features = ["rustls-no-provider", "rustls-webpki-roots", "gzip"] }
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12", "logging"] }
+# Transmissão para Chromecast: descoberta mDNS e servidor HTTP da faixa (o TLS do CASTV2 usa o rustls acima).
+mdns-sd = "0.23"
+tiny_http = "0.12"
 
 # Integração com o sistema (teclas de mídia, "Now Playing", MPRIS, SMTC)
 [target.'cfg(any(target_os = "macos", target_os = "windows"))'.dependencies]

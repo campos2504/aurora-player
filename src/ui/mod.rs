@@ -1,11 +1,14 @@
 //! Interface: um único `Entity<Aurora>` guarda o estado do player e desenha tudo.
 
 mod cast_menu;
+mod dnd;
 mod input;
 mod now_playing;
+mod online;
 mod overlays;
 mod pages;
 mod player_bar;
+pub mod selection;
 pub mod theme;
 mod view;
 mod widgets;
@@ -17,18 +20,21 @@ use std::sync::atomic::Ordering;
 use std::time::{Duration, Instant};
 
 use gpui::{
-    App, AppContext as _, Context, FocusHandle, Hsla, KeyBinding, PathPromptOptions, Pixels, Point, Task,
-    UniformListScrollHandle, Window, actions,
+    App, AppContext as _, Context, Entity, FocusHandle, Hsla, KeyBinding, PathPromptOptions, Pixels, Point,
+    Subscription, Task, UniformListScrollHandle, Window, actions,
 };
 
-use crate::audio::AudioEngine;
+use crate::audio::{AudioEngine, EngineEvent};
+use crate::loudness;
 use crate::dsp::{EQ_BANDS, EQ_PRESETS, Spectrum};
 use crate::library::{self, Library, ScanProgress, Track, fold};
 use crate::lyrics::{self, Lyrics};
 use crate::media::{MediaCommand, SystemMedia};
 use crate::queue::Queue;
-use crate::state::{self, PersistedState, Playlist};
-use input::{TextInput, key};
+use crate::state::{self, Normalization, PersistedState, Playlist};
+pub use dnd::{DragPreview, DragSource, DraggedTracks};
+use input::{InputStyle, TextInput, key};
+pub use selection::Selection;
 use theme::{Theme, accent_from_rgb, lerp_hsla};
 use widgets::BoundsSlot;
 
@@ -56,6 +62,13 @@ actions!(
         AddFolder,
         Rescan,
         Quit,
+        SelectAll,
+        SelectPrev,
+        SelectNext,
+        ExtendPrev,
+        ExtendNext,
+        PlaySelection,
+        RemoveSelection,
     ]
 );
 
@@ -86,6 +99,14 @@ pub fn bind_keys(cx: &mut App) {
         KeyBinding::new(key("secondary-shift-r"), Rescan, ctx),
         KeyBinding::new("escape", Back, ctx),
         KeyBinding::new("alt-left", Back, ctx),
+        KeyBinding::new(key("secondary-a"), SelectAll, ctx),
+        KeyBinding::new("up", SelectPrev, ctx),
+        KeyBinding::new("down", SelectNext, ctx),
+        KeyBinding::new("shift-up", ExtendPrev, ctx),
+        KeyBinding::new("shift-down", ExtendNext, ctx),
+        KeyBinding::new("enter", PlaySelection, ctx),
+        KeyBinding::new("delete", RemoveSelection, ctx),
+        KeyBinding::new("backspace", RemoveSelection, ctx),
         KeyBinding::new(key("secondary-q"), Quit, None),
         // Teclas de mídia físicas (quando o sistema as entrega à janela).
         KeyBinding::new("f8", PlayPause, ctx),
@@ -157,13 +178,16 @@ pub enum Popover {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MenuOrigin {
     Library,
-    Playlist { playlist: usize, row: usize },
-    Queue { row: usize },
+    Playlist { playlist: usize },
+    Queue,
 }
 
 pub struct ContextMenu {
     pub position: Point<Pixels>,
+    /// Faixas do menu, na ordem de exibição.
     pub tracks: Vec<usize>,
+    /// Linhas correspondentes (na lista da página ou na fila).
+    pub rows: Vec<usize>,
     pub origin: MenuOrigin,
     pub show_playlists: bool,
 }
@@ -176,13 +200,30 @@ pub enum ModalKind {
 
 pub struct Modal {
     pub kind: ModalKind,
-    pub input: TextInput,
+    pub input: Entity<TextInput>,
+    _sub: Subscription,
+}
+
+/// Campo de busca. O texto confirmado fica espelhado em `text` para filtrar sem `cx`.
+pub struct Search {
+    pub text: String,
+    pub input: Entity<TextInput>,
+    _sub: Subscription,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub enum SleepTimer {
     At(Instant),
     EndOfTrack,
+}
+
+/// O que já foi preparado para a troca de faixa.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Transition {
+    /// Próxima faixa enfileirada no mesmo deck.
+    Gapless(usize),
+    /// Não deu para preparar; a troca acontece normalmente no fim.
+    Failed,
 }
 
 pub struct NowPlaying {
@@ -200,18 +241,20 @@ pub struct Aurora {
     pub lyrics: Option<(PathBuf, Lyrics)>,
     pub lyrics_scroll: UniformListScrollHandle,
     pub last_lyric_line: Option<usize>,
+    pub online: online::OnlineState,
     media: Option<SystemMedia>,
     media_synced: Instant,
 
     pub page: Page,
     pub history: Vec<Page>,
-    pub search: TextInput,
+    pub search: Search,
     pub sort: (SortKey, bool),
     pub rows: Vec<usize>,
     pub grid: Vec<usize>,
     rows_key: Option<(Page, String, SortKey, bool, usize)>,
+    rows_view: Option<(Page, String, SortKey, bool)>,
     pub list_scroll: UniformListScrollHandle,
-    pub selected: Option<usize>,
+    pub selection: Selection,
 
     pub now: Option<NowPlaying>,
     pub scan: Option<Arc<ScanProgress>>,
@@ -236,6 +279,10 @@ pub struct Aurora {
     dirty: bool,
     last_save: Instant,
     failures: usize,
+    pub transition: Option<Transition>,
+    /// Progresso da medição de loudness em segundo plano (feitas, total).
+    pub analysis: Option<(usize, usize)>,
+    analysis_generation: u64,
     _tick: Task<()>,
 }
 
@@ -272,6 +319,14 @@ impl Aurora {
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
         let accent = accent_from_rgb(None);
+        let search_input = cx.new(|cx| {
+            TextInput::new("Buscar músicas, artistas, álbuns…", InputStyle::from_theme(&Theme::new(accent)), cx)
+        });
+        let search = Search {
+            text: String::new(),
+            _sub: cx.subscribe_in(&search_input, window, Self::on_search_event),
+            input: search_input,
+        };
         let mut app = Self {
             focus,
             library,
@@ -281,17 +336,19 @@ impl Aurora {
             lyrics: None,
             lyrics_scroll: UniformListScrollHandle::new(),
             last_lyric_line: None,
+            online: online::OnlineState::load(),
             media: None,
             media_synced: Instant::now(),
             page: Page::Songs,
             history: Vec::new(),
-            search: TextInput::new(cx.focus_handle(), "Buscar músicas, artistas, álbuns…"),
+            search,
             sort: (SortKey::Natural, true),
             rows: Vec::new(),
             grid: Vec::new(),
             rows_key: None,
+            rows_view: None,
             list_scroll: UniformListScrollHandle::new(),
-            selected: None,
+            selection: Selection::default(),
             now: None,
             scan: None,
             drag: None,
@@ -313,6 +370,9 @@ impl Aurora {
             dirty: false,
             last_save: Instant::now(),
             failures: 0,
+            transition: None,
+            analysis: None,
+            analysis_generation: 0,
             st,
             _tick: tick,
         };
@@ -336,6 +396,7 @@ impl Aurora {
         if !app.st.folders.is_empty() {
             app.start_scan(cx);
         }
+        app.start_analysis(cx);
         app
     }
 
@@ -398,8 +459,11 @@ impl Aurora {
             }
             self.page = page;
             self.list_scroll = UniformListScrollHandle::new();
-            self.selected = None;
+            self.selection.clear();
             self.menu = None;
+            if let Page::Album(a) = page {
+                self.queue_album_cover(a, cx);
+            }
         }
         cx.notify();
     }
@@ -408,6 +472,8 @@ impl Aurora {
         if let Some(prev) = self.history.pop() {
             self.page = prev;
             self.list_scroll = UniformListScrollHandle::new();
+            self.selection.clear();
+            self.menu = None;
             cx.notify();
         }
     }
@@ -475,6 +541,16 @@ impl Aurora {
                 if asc { ord } else { ord.reverse() }
             });
         }
+        // Mesma página, busca e ordem: a seleção acompanha as faixas; senão, é descartada.
+        let view = (self.page, self.search.text.clone(), self.sort.0, self.sort.1);
+        if self.rows_view.as_ref() != Some(&view) {
+            if self.page != Page::Queue {
+                self.selection.clear();
+            }
+            self.rows_view = Some(view);
+        } else if rows != self.rows {
+            self.selection.remap(&self.rows, &rows);
+        }
         self.rows = rows;
 
         self.grid = match self.page {
@@ -541,31 +617,11 @@ impl Aurora {
             return;
         }
         let Some(track) = self.library.tracks.get(idx).cloned() else { return };
-        self.engine.params.set_track_gain_db(if self.st.replay_gain { track.replay_gain_db } else { None });
-        match self.engine.load(&track.path, start, paused) {
+        self.transition = None;
+        match self.engine.load(&track.path, start, paused, self.gain_for(idx)) {
             Ok(()) => {
                 self.failures = 0;
-                self.now = Some(NowPlaying { track: idx, counted: false });
-                if self.st.dynamic_accent {
-                    self.target_accent = accent_from_rgb(track.accent);
-                }
-                if !paused {
-                    self.st.push_recent(&track.path);
-                }
-                self.last_lyric_line = None;
-                self.load_lyrics(track.path.clone(), cx);
-                if let Some(media) = &mut self.media {
-                    media.set_metadata(
-                        &track.title,
-                        track.display_artist(),
-                        track.display_album(),
-                        track.cover.as_deref(),
-                        Duration::from_millis(track.duration_ms),
-                    );
-                    media.set_playback(Some(!paused), start);
-                }
-                self.invalidate_rows();
-                self.mark_dirty();
+                self.became_current(idx, start, !paused, cx);
             }
             Err(err) => {
                 log::error!("{err:#}");
@@ -582,11 +638,132 @@ impl Aurora {
         cx.notify();
     }
 
+    /// Atualiza tudo o que depende da faixa atual (UI, letra, mídia do sistema, histórico).
+    fn became_current(&mut self, idx: usize, start: Duration, playing: bool, cx: &mut Context<Self>) {
+        let Some(track) = self.library.tracks.get(idx).cloned() else { return };
+        self.now = Some(NowPlaying { track: idx, counted: false });
+        if self.st.dynamic_accent {
+            self.target_accent = accent_from_rgb(track.accent);
+        }
+        if playing {
+            self.st.push_recent(&track.path);
+        }
+        self.last_lyric_line = None;
+        self.load_lyrics(track.path.clone(), cx);
+        if let Some(media) = &mut self.media {
+            media.set_metadata(
+                &track.title,
+                track.display_artist(),
+                track.display_album(),
+                track.cover.as_deref(),
+                Duration::from_millis(track.duration_ms),
+            );
+            media.set_playback(Some(playing), start);
+        }
+        self.invalidate_rows();
+        self.mark_dirty();
+        cx.notify();
+    }
+
+    /// Ganho de normalização (dB) para a faixa, conforme o modo escolhido.
+    /// Prefere tags ReplayGain; sem elas, usa a loudness medida pelo Aurora.
+    pub fn gain_for(&self, idx: usize) -> Option<f32> {
+        let t = self.library.tracks.get(idx)?;
+        match self.st.normalization {
+            Normalization::Off => None,
+            Normalization::Track => {
+                t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak)))
+            }
+            Normalization::Album => t.replay_gain_album_db.or_else(|| self.album_gain(idx)).or_else(|| {
+                t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak)))
+            }),
+        }
+    }
+
+    fn album_gain(&self, idx: usize) -> Option<f32> {
+        let key = self.library.tracks.get(idx)?.album_key();
+        let album = self.library.albums.iter().find(|a| a.tracks.contains(&idx))?;
+        let members = album.tracks.iter().map(|&i| &self.library.tracks[i]).filter(|t| t.album_key() == key);
+        let measured: Vec<(f32, u64, Option<f32>)> =
+            members.filter_map(|t| t.loudness_lufs.map(|l| (l, t.duration_ms, t.peak))).collect();
+        if measured.len() < album.tracks.len() {
+            return None;
+        }
+        let lufs = loudness::album_lufs(measured.iter().map(|&(l, d, _)| (l, d)))?;
+        let peak = measured.iter().filter_map(|m| m.2).fold(None, |acc: Option<f32>, p| Some(acc.map_or(p, |a| a.max(p))));
+        Some(loudness::gain_for(lufs, peak))
+    }
+
+    /// Prepara a transição para a próxima faixa perto do fim da atual:
+    /// crossfade (outro deck) ou gapless (fila do mesmo deck).
+    fn plan_transition(&mut self, cx: &mut Context<Self>) {
+        if self.transition.is_some() || self.sleep == Some(SleepTimer::EndOfTrack) {
+            return;
+        }
+        let Some(now) = self.now.as_ref().map(|n| n.track) else { return };
+        let duration = self.library.tracks.get(now).map_or(0, |t| t.duration_ms);
+        if duration == 0 {
+            return;
+        }
+        let remaining = duration.saturating_sub(self.position_ms());
+        let mut peek = self.queue.clone();
+        let Some(next) = peek.next(false) else { return };
+        let Some(next_track) = self.library.tracks.get(next) else { return };
+        let same_album = self.library.tracks[now].album_key() == next_track.album_key() && !next_track.album.is_empty();
+        let cf = self.st.crossfade_secs;
+        let use_crossfade = cf > 0.0
+            && !(self.st.crossfade_skip_album && same_album)
+            && next != now
+            && duration as f32 > cf * 2500.0
+            && next_track.duration_ms as f32 > cf * 2500.0;
+
+        if use_crossfade {
+            if remaining as f32 > cf * 1000.0 {
+                return;
+            }
+            let path = next_track.path.clone();
+            match self.engine.crossfade_to(&path, cf, self.gain_for(next)) {
+                Ok(()) => {
+                    self.queue = peek;
+                    self.became_current(next, Duration::ZERO, true, cx);
+                    // A faixa nova já está tocando; nada pendente.
+                    self.transition = None;
+                }
+                Err(err) => {
+                    log::warn!("crossfade falhou: {err:#}");
+                    self.transition = Some(Transition::Failed);
+                }
+            }
+        } else if remaining < 6_000 {
+            let path = next_track.path.clone();
+            match self.engine.queue_gapless(&path, self.gain_for(next)) {
+                Ok(()) => self.transition = Some(Transition::Gapless(next)),
+                Err(err) => {
+                    log::warn!("não foi possível pré-carregar a próxima faixa: {err:#}");
+                    self.transition = Some(Transition::Failed);
+                }
+            }
+        }
+    }
+
+    /// A faixa pré-carregada começou a tocar (sem pausa).
+    fn on_gapless_advance(&mut self, cx: &mut Context<Self>) {
+        let Some(Transition::Gapless(idx)) = self.transition.take() else { return };
+        self.queue.next(false);
+        if self.queue.current() != Some(idx)
+            && let Some(p) = self.queue.items.iter().position(|&i| i == idx)
+        {
+            self.queue.pos = Some(p);
+        }
+        self.became_current(idx, Duration::ZERO, true, cx);
+    }
+
     fn load_lyrics(&mut self, path: PathBuf, cx: &mut Context<Self>) {
         if self.lyrics.as_ref().is_some_and(|(p, _)| *p == path) {
             return;
         }
         self.lyrics = None;
+        self.online_track_started(&path, cx);
         let task = cx.background_executor().spawn({
             let path = path.clone();
             async move { lyrics::load(&path) }
@@ -595,7 +772,11 @@ impl Aurora {
             let lyrics = task.await;
             let _ = this.update(cx, |app, cx| {
                 if app.current_track().is_some_and(|t| t.path == path) {
-                    app.lyrics = Some((path, lyrics));
+                    let missing = lyrics.is_empty();
+                    app.lyrics = Some((path.clone(), lyrics));
+                    if missing {
+                        app.fetch_online_lyrics(path, cx);
+                    }
                     cx.notify();
                 }
             });
@@ -757,6 +938,9 @@ impl Aurora {
 
     pub fn add_to_queue(&mut self, tracks: Vec<usize>, next: bool) {
         let n = tracks.len();
+        if self.page == Page::Queue {
+            self.selection.clear();
+        }
         if next {
             for t in tracks.into_iter().rev() {
                 self.queue.play_next(t);
@@ -770,6 +954,144 @@ impl Aurora {
             format!("{} adicionada(s) à fila", widgets::plural(n, "faixa", "faixas"))
         });
         self.mark_dirty();
+    }
+
+    /// Remove linhas da fila; se a faixa atual sair, passa para a seguinte.
+    pub fn remove_queue_rows(&mut self, rows: &[usize], cx: &mut Context<Self>) {
+        let was_current = self.queue.pos.is_some_and(|p| rows.contains(&p));
+        let playing = self.is_playing();
+        self.queue.remove_many(rows);
+        if was_current {
+            match self.queue.current() {
+                Some(i) => self.start_track(i, Duration::ZERO, !playing, cx),
+                None => self.stop(cx),
+            }
+        }
+        if self.page == Page::Queue {
+            self.selection.clear();
+        }
+        self.mark_dirty();
+    }
+
+    /// Arrastar e soltar na fila.
+    pub fn move_queue_rows(&mut self, rows: &[usize], to: usize) {
+        let moved = self.queue.move_items(rows, to);
+        if self.page == Page::Queue {
+            self.selection.set(moved);
+        }
+        self.mark_dirty();
+    }
+
+    // ───────────────────────────── seleção ─────────────────────────────
+
+    /// Quantidade de linhas da lista selecionável da página atual.
+    pub fn list_len(&self) -> Option<usize> {
+        match self.page {
+            Page::Queue => Some(self.queue.items.len()),
+            p if p.is_track_list() => Some(self.rows.len()),
+            _ => None,
+        }
+    }
+
+    /// Faixa exibida numa linha da lista atual.
+    pub fn row_track(&self, row: usize) -> Option<usize> {
+        match self.page {
+            Page::Queue => self.queue.items.get(row).copied(),
+            _ => self.rows.get(row).copied(),
+        }
+    }
+
+    /// Linhas e faixas selecionadas, na ordem de exibição.
+    pub fn selected_rows_tracks(&self) -> (Vec<usize>, Vec<usize>) {
+        self.selection.rows().into_iter().filter_map(|r| self.row_track(r).map(|t| (r, t))).unzip()
+    }
+
+    /// Clique numa linha: simples, ⌘/Ctrl (alterna) ou Shift (intervalo).
+    pub fn click_row(&mut self, row: usize, modifiers: gpui::Modifiers, cx: &mut Context<Self>) {
+        if modifiers.shift {
+            self.selection.extend_to(row);
+        } else if modifiers.secondary(cx) {
+            self.selection.toggle(row);
+        } else {
+            self.selection.select_only(row);
+        }
+        cx.notify();
+    }
+
+    /// Abre o menu de contexto para a seleção (ou só para a linha, se ela não estiver selecionada).
+    pub fn open_row_menu(&mut self, row: usize, position: Point<Pixels>, cx: &mut Context<Self>) {
+        if !self.selection.contains(row) {
+            self.selection.select_only(row);
+        }
+        let (rows, tracks) = self.selected_rows_tracks();
+        let origin = match self.page {
+            Page::Playlist(playlist) => MenuOrigin::Playlist { playlist },
+            Page::Queue => MenuOrigin::Queue,
+            _ => MenuOrigin::Library,
+        };
+        self.menu = Some(ContextMenu { position, tracks, rows, origin, show_playlists: false });
+        cx.notify();
+    }
+
+    pub fn select_all(&mut self, cx: &mut Context<Self>) {
+        if let Some(len) = self.list_len() {
+            self.selection.select_all(len);
+            cx.notify();
+        }
+    }
+
+    pub fn step_selection(&mut self, delta: isize, extend: bool, cx: &mut Context<Self>) {
+        let Some(len) = self.list_len() else { return };
+        if let Some(row) = self.selection.step(delta, extend, len) {
+            self.list_scroll.scroll_to_item(row, gpui::ScrollStrategy::Nearest);
+            cx.notify();
+        }
+    }
+
+    /// Enter: uma linha toca a lista a partir dela; várias viram a nova fila.
+    pub fn play_selection(&mut self, cx: &mut Context<Self>) {
+        let (rows, tracks) = self.selected_rows_tracks();
+        match (self.page, rows.as_slice()) {
+            (_, []) => {}
+            (Page::Queue, [row, ..]) => {
+                if let Some(i) = self.queue.jump(*row) {
+                    self.start_track(i, Duration::ZERO, false, cx);
+                }
+            }
+            (_, [row]) => {
+                let all = self.rows.clone();
+                self.play_list(all, *row, cx);
+            }
+            _ => self.play_list(tracks, 0, cx),
+        }
+        cx.notify();
+    }
+
+    /// Delete/Backspace: remove a seleção da playlist ou da fila aberta.
+    pub fn remove_selection(&mut self, cx: &mut Context<Self>) {
+        let (rows, tracks) = self.selected_rows_tracks();
+        if rows.is_empty() {
+            return;
+        }
+        match self.page {
+            Page::Queue => self.remove_queue_rows(&rows, cx),
+            Page::Playlist(p) => {
+                self.remove_from_playlist_many(p, &tracks);
+                self.selection.clear();
+            }
+            _ => return,
+        }
+        cx.notify();
+    }
+
+    /// Favorita todas; se todas já forem favoritas, desfavorita todas.
+    pub fn toggle_favorites(&mut self, tracks: &[usize]) {
+        let all = !tracks.is_empty() && tracks.iter().all(|&t| self.is_favorite(t));
+        for &t in tracks {
+            if self.is_favorite(t) == all {
+                self.toggle_favorite(t);
+            }
+        }
     }
 
     // ───────────────────────────── playlists ─────────────────────────────
@@ -810,6 +1132,34 @@ impl Aurora {
         let Some(path) = self.track(track).map(|t| t.path.clone()) else { return };
         if let Some(pl) = self.st.playlists.get_mut(playlist) {
             pl.tracks.retain(|p| *p != path);
+            self.invalidate_rows();
+            self.mark_dirty();
+        }
+    }
+
+    pub fn remove_from_playlist_many(&mut self, playlist: usize, tracks: &[usize]) {
+        let paths: Vec<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        if let Some(pl) = self.st.playlists.get_mut(playlist) {
+            let before = pl.tracks.len();
+            pl.tracks.retain(|p| !paths.contains(p));
+            let removed = before - pl.tracks.len();
+            let msg = format!("{} removida(s) de “{}”", widgets::plural(removed, "faixa", "faixas"), pl.name);
+            self.notify_toast(msg);
+            self.invalidate_rows();
+            self.mark_dirty();
+        }
+    }
+
+    /// Arrastar e soltar numa playlist: `tracks` vão para a posição da faixa `target`.
+    pub fn move_in_playlist_to(&mut self, playlist: usize, tracks: &[usize], target: usize) {
+        let paths: Vec<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        let Some(target) = self.track(target).map(|t| t.path.clone()) else { return };
+        if let Some(pl) = self.st.playlists.get_mut(playlist)
+            && let Some(to) = pl.tracks.iter().position(|p| *p == target)
+        {
+            let indices: Vec<usize> =
+                pl.tracks.iter().enumerate().filter(|(_, p)| paths.contains(p)).map(|(i, _)| i).collect();
+            crate::queue::move_indices(&mut pl.tracks, &indices, to);
             self.invalidate_rows();
             self.mark_dirty();
         }
@@ -1006,7 +1356,7 @@ impl Aurora {
                 self.queue.restore(restored, self.st.last_index);
             }
         }
-        self.selected = self.selected.and_then(map);
+        self.selection.clear();
         let now = self.now.take().and_then(|n| map(n.track).map(|t| NowPlaying { track: t, counted: n.counted }));
         self.now = now;
         // Páginas de álbum/artista/gênero apontam para índices que mudaram.
@@ -1020,7 +1370,9 @@ impl Aurora {
         self.history = self.history.iter().map(|&p| reset(p)).collect();
         let n = lib.tracks.len();
         self.library = lib;
+        self.online_library_replaced(cx);
         self.invalidate_rows();
+        self.start_analysis(cx);
         self.notify_toast(format!("Biblioteca atualizada · {}", widgets::plural(n, "faixa", "faixas")));
 
         if self.now.is_none()
@@ -1031,6 +1383,87 @@ impl Aurora {
             self.start_track(idx, pos, true, cx);
         }
         cx.notify();
+    }
+
+    // ───────────────────────────── loudness ─────────────────────────────
+
+    /// Mede, em segundo plano e aos poucos, a loudness das faixas sem tag ReplayGain.
+    pub fn start_analysis(&mut self, cx: &mut Context<Self>) {
+        self.analysis_generation += 1;
+        let generation = self.analysis_generation;
+        let mut pending = Vec::new();
+        for t in &mut self.library.tracks {
+            if t.analyzed {
+                continue;
+            }
+            if t.replay_gain_db.is_some() {
+                t.analyzed = true;
+            } else {
+                pending.push(t.path.clone());
+            }
+        }
+        if pending.is_empty() {
+            self.analysis = None;
+            return;
+        }
+        let total = pending.len();
+        self.analysis = Some((0, total));
+        cx.spawn(async move |this, cx| {
+            let mut done = 0;
+            for chunk in pending.chunks(4) {
+                // Uma tarefa por faixa: as quatro são medidas em paralelo.
+                let tasks: Vec<_> = chunk
+                    .iter()
+                    .cloned()
+                    .map(|p| {
+                        cx.background_executor().spawn(async move {
+                            let m = loudness::analyze(&p);
+                            (p, m)
+                        })
+                    })
+                    .collect();
+                let mut results = Vec::with_capacity(tasks.len());
+                for task in tasks {
+                    results.push(task.await);
+                }
+                done += results.len();
+                let keep_going = this
+                    .update(cx, |app, cx| {
+                        if app.analysis_generation != generation {
+                            return false;
+                        }
+                        for (path, m) in results {
+                            if let Some(&i) = app.library.by_path.get(&path) {
+                                let t = &mut app.library.tracks[i];
+                                t.analyzed = true;
+                                if let Some(m) = m {
+                                    t.loudness_lufs = Some(m.lufs);
+                                    t.peak = Some(m.peak);
+                                }
+                            }
+                        }
+                        app.analysis = Some((done, total));
+                        if done % 40 < 4 {
+                            let tracks = app.library.tracks.clone();
+                            cx.background_executor().spawn(async move { Library::save_tracks_cache(tracks) }).detach();
+                        }
+                        true
+                    })
+                    .unwrap_or(false);
+                if !keep_going {
+                    return;
+                }
+            }
+            let _ = this.update(cx, |app, cx| {
+                if app.analysis_generation == generation {
+                    app.analysis = None;
+                    let tracks = app.library.tracks.clone();
+                    cx.background_executor().spawn(async move { Library::save_tracks_cache(tracks) }).detach();
+                    cx.notify();
+                }
+            });
+        })
+        .detach();
     }
 
     // ───────────────────────────── equalizador ─────────────────────────────
@@ -1080,9 +1513,21 @@ impl Aurora {
     fn tick(&mut self, cx: &mut Context<Self>) {
         let mut changed = self.cast_tick(cx);
 
-        if self.engine.take_finished() {
-            self.on_track_end(cx);
-            changed = true;
+        // Transmitindo, o motor local fica parado: eventos dele não avançam a fila.
+        match self.engine.poll().filter(|_| !self.is_casting()) {
+            Some(EngineEvent::Advanced) => {
+                self.on_gapless_advance(cx);
+                changed = true;
+            }
+            Some(EngineEvent::Ended) => {
+                self.transition = None;
+                self.on_track_end(cx);
+                changed = true;
+            }
+            None => {}
+        }
+        if self.is_playing() && !self.is_casting() {
+            self.plan_transition(cx);
         }
 
         let commands = self.media.as_ref().map(|m| m.poll()).unwrap_or_default();

@@ -1,11 +1,14 @@
-//! Toca um arquivo WAV gerado na hora, com volume zero, e confere posição, seek e fim da faixa.
+//! Toca arquivos WAV gerados na hora, com volume zero, e confere posição, seek, fim de faixa,
+//! gapless, crossfade e a medição de loudness.
 //! É ignorado automaticamente em máquinas sem dispositivo de saída (ex.: CI).
 
+use std::path::PathBuf;
 use std::time::{Duration, Instant};
 
-use aurora_player::audio::AudioEngine;
+use aurora_player::audio::{AudioEngine, EngineEvent};
 
-fn write_wav(path: &std::path::Path, secs: f32) {
+fn write_wav(name: &str, secs: f32, amplitude: f32) -> PathBuf {
+    let path = std::env::temp_dir().join(format!("aurora-test-{}-{name}.wav", std::process::id()));
     let rate = 44_100u32;
     let n = (rate as f32 * secs) as u32;
     let mut data = Vec::with_capacity(44 + n as usize * 2);
@@ -24,24 +27,39 @@ fn write_wav(path: &std::path::Path, secs: f32) {
     data.extend_from_slice(b"data");
     push32(&mut data, n * 2);
     for i in 0..n {
-        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32).sin() * 0.3;
+        let s = (2.0 * std::f32::consts::PI * 440.0 * i as f32 / rate as f32).sin() * amplitude;
         push16(&mut data, (s * i16::MAX as f32) as i16 as u16);
     }
-    std::fs::write(path, data).unwrap();
+    std::fs::write(&path, data).unwrap();
+    path
+}
+
+fn engine() -> Option<AudioEngine> {
+    let mut engine = AudioEngine::new();
+    if engine.device_error.is_some() {
+        eprintln!("sem dispositivo de áudio ({:?}); teste ignorado", engine.device_error);
+        return None;
+    }
+    engine.set_volume(0.0);
+    Some(engine)
+}
+
+fn wait_event(engine: &mut AudioEngine, secs: u64) -> Option<EngineEvent> {
+    let deadline = Instant::now() + Duration::from_secs(secs);
+    while Instant::now() < deadline {
+        if let Some(e) = engine.poll() {
+            return Some(e);
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    None
 }
 
 #[test]
 fn plays_seeks_and_finishes() {
-    let mut engine = AudioEngine::new();
-    if engine.device_error.is_some() {
-        eprintln!("sem dispositivo de áudio; teste ignorado");
-        return;
-    }
-    let path = std::env::temp_dir().join(format!("aurora-test-{}.wav", std::process::id()));
-    write_wav(&path, 1.5);
-
-    engine.set_volume(0.0);
-    engine.load(&path, Duration::ZERO, false).unwrap();
+    let Some(mut engine) = engine() else { return };
+    let path = write_wav("basic", 1.5, 0.3);
+    engine.load(&path, Duration::ZERO, false, None).unwrap();
     assert!(engine.is_loaded());
     std::thread::sleep(Duration::from_millis(300));
     assert!(engine.position() > Duration::from_millis(100), "posição não avançou: {:?}", engine.position());
@@ -50,15 +68,48 @@ fn plays_seeks_and_finishes() {
     std::thread::sleep(Duration::from_millis(50));
     assert!(engine.position() >= Duration::from_millis(1100));
 
-    let deadline = Instant::now() + Duration::from_secs(3);
-    let mut finished = false;
-    while Instant::now() < deadline {
-        if engine.take_finished() {
-            finished = true;
-            break;
-        }
-        std::thread::sleep(Duration::from_millis(20));
-    }
-    assert!(finished, "fim da faixa não detectado");
-    let _ = std::fs::remove_file(path);
+    assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
+    assert!(!engine.is_loaded());
+}
+
+#[test]
+fn gapless_advances_without_ending() {
+    let Some(mut engine) = engine() else { return };
+    let a = write_wav("gap-a", 0.6, 0.3);
+    let b = write_wav("gap-b", 0.6, 0.3);
+    engine.load(&a, Duration::ZERO, false, None).unwrap();
+    engine.queue_gapless(&b, Some(-3.0)).unwrap();
+    assert!(engine.has_queued());
+    assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Advanced));
+    assert!(engine.is_loaded());
+    // A posição recomeça para a faixa nova.
+    assert!(engine.position() < Duration::from_millis(400), "{:?}", engine.position());
+    assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
+}
+
+#[test]
+fn crossfade_switches_tracks() {
+    let Some(mut engine) = engine() else { return };
+    let a = write_wav("xf-a", 2.0, 0.3);
+    let b = write_wav("xf-b", 1.2, 0.3);
+    engine.load(&a, Duration::ZERO, false, None).unwrap();
+    std::thread::sleep(Duration::from_millis(400));
+    engine.crossfade_to(&b, 0.5, None).unwrap();
+    std::thread::sleep(Duration::from_millis(150));
+    assert!(engine.is_loaded());
+    // A posição agora é a da faixa que entrou.
+    assert!(engine.position() < Duration::from_millis(400), "{:?}", engine.position());
+    // A faixa que saiu não gera evento; só o fim da nova.
+    assert_eq!(wait_event(&mut engine, 4), Some(EngineEvent::Ended));
+}
+
+#[test]
+fn measures_loudness_of_files() {
+    let loud = write_wav("lufs-loud", 3.0, 0.5);
+    let quiet = write_wav("lufs-quiet", 3.0, 0.05);
+    let l = aurora_player::loudness::analyze(&loud).unwrap();
+    let q = aurora_player::loudness::analyze(&quiet).unwrap();
+    assert!((l.lufs - q.lufs - 20.0).abs() < 0.6, "{l:?} {q:?}");
+    let gain = aurora_player::loudness::gain_for(q.lufs, Some(q.peak));
+    assert!(gain > 0.0, "faixa baixa deve ganhar volume: {gain}");
 }

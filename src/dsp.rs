@@ -35,8 +35,6 @@ pub struct DspParams {
     pub eq_enabled: AtomicBool,
     gains: [AtomicU32; EQ_BANDS],
     preamp_db: AtomicU32,
-    /// Ganho linear extra aplicado à faixa atual (ReplayGain).
-    track_gain: AtomicU32,
     version: AtomicU64,
 }
 
@@ -46,7 +44,6 @@ impl DspParams {
             eq_enabled: AtomicBool::new(false),
             gains: std::array::from_fn(|_| f32_atomic(0.0)),
             preamp_db: f32_atomic(0.0),
-            track_gain: f32_atomic(1.0),
             version: AtomicU64::new(1),
         }
     }
@@ -82,16 +79,6 @@ impl DspParams {
 
     pub fn preamp(&self) -> f32 {
         f32::from_bits(self.preamp_db.load(Ordering::Relaxed))
-    }
-
-    pub fn set_track_gain_db(&self, db: Option<f32>) {
-        let linear = db.map_or(1.0, db_to_linear);
-        self.track_gain.store(linear.to_bits(), Ordering::Relaxed);
-        self.bump();
-    }
-
-    fn track_gain(&self) -> f32 {
-        f32::from_bits(self.track_gain.load(Ordering::Relaxed))
     }
 
     fn version(&self) -> u64 {
@@ -172,6 +159,9 @@ const MAX_CHANNELS: usize = 8;
 pub struct Processor {
     params: Arc<DspParams>,
     analyzer: Arc<Analyzer>,
+    deck: u8,
+    /// Ganho fixo desta faixa (normalização de volume).
+    track_gain: f32,
     seen_version: u64,
     sample_rate: u32,
     coeffs: [Coeffs; EQ_BANDS],
@@ -184,10 +174,12 @@ pub struct Processor {
 }
 
 impl Processor {
-    pub fn new(params: Arc<DspParams>, analyzer: Arc<Analyzer>) -> Self {
+    pub fn new(params: Arc<DspParams>, analyzer: Arc<Analyzer>, track_gain_db: Option<f32>, deck: u8) -> Self {
         Self {
             params,
             analyzer,
+            deck,
+            track_gain: track_gain_db.map_or(1.0, db_to_linear),
             seen_version: 0,
             sample_rate: 44_100,
             coeffs: [Coeffs::default(); EQ_BANDS],
@@ -209,7 +201,7 @@ impl Processor {
         self.sample_rate = sample_rate;
         self.eq_on = self.params.enabled();
         let preamp = if self.eq_on { db_to_linear(self.params.preamp()) } else { 1.0 };
-        self.gain = preamp * self.params.track_gain();
+        self.gain = preamp * self.track_gain;
         let sr = sample_rate as f32;
         for band in 0..EQ_BANDS {
             let g = self.params.gain(band);
@@ -257,7 +249,7 @@ impl Processor {
             self.scratch.push(self.mono_acc / channels.max(1) as f32);
             self.mono_acc = 0.0;
             if self.scratch.len() >= 256 {
-                self.analyzer.push(&self.scratch, sample_rate);
+                self.analyzer.push(&self.scratch, sample_rate, self.deck);
                 self.scratch.clear();
             }
         }
@@ -271,12 +263,64 @@ impl Processor {
     }
 }
 
+/// Envelope de volume de um deck, usado no crossfade e em fades curtos de seek/pausa.
+/// A interface define o alvo e a duração; a thread de áudio anda linearmente até ele.
+pub struct Fader {
+    target: AtomicU32,
+    /// Variação de ganho por segundo.
+    rate: AtomicU32,
+    current: AtomicU32,
+}
+
+impl Fader {
+    pub fn new(initial: f32) -> Self {
+        Self { target: f32_atomic(initial), rate: f32_atomic(1000.0), current: f32_atomic(initial) }
+    }
+
+    /// Vai até `target` em `secs` segundos (0 = imediato).
+    pub fn fade_to(&self, target: f32, secs: f32) {
+        let from = self.gain();
+        let rate = if secs <= 0.0 { 1000.0 } else { ((target - from).abs() / secs).max(1e-4) };
+        self.rate.store(rate.to_bits(), Ordering::Relaxed);
+        self.target.store(target.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn set(&self, gain: f32) {
+        self.current.store(gain.to_bits(), Ordering::Relaxed);
+        self.target.store(gain.to_bits(), Ordering::Relaxed);
+    }
+
+    pub fn gain(&self) -> f32 {
+        f32::from_bits(self.current.load(Ordering::Relaxed))
+    }
+
+    pub fn target(&self) -> f32 {
+        f32::from_bits(self.target.load(Ordering::Relaxed))
+    }
+
+    /// Avança `frames` quadros de áudio e devolve o ganho no início e no fim do bloco.
+    #[inline]
+    pub fn advance(&self, frames: u32, sample_rate: u32) -> (f32, f32) {
+        let from = self.gain();
+        let target = self.target();
+        if from == target {
+            return (from, from);
+        }
+        let step = f32::from_bits(self.rate.load(Ordering::Relaxed)) * frames as f32 / sample_rate.max(1) as f32;
+        let to = if target > from { (from + step).min(target) } else { (from - step).max(target) };
+        self.current.store(to.to_bits(), Ordering::Relaxed);
+        (from, to)
+    }
+}
+
 pub const ANALYZER_SIZE: usize = 4096;
 
 /// Buffer circular com as últimas amostras tocadas (mono), lido pelo visualizador.
 pub struct Analyzer {
     inner: Mutex<AnalyzerBuf>,
     sample_rate: AtomicU32,
+    /// Só o deck ativo alimenta o visualizador (durante o crossfade há dois tocando).
+    active_deck: std::sync::atomic::AtomicU8,
 }
 
 struct AnalyzerBuf {
@@ -289,10 +333,18 @@ impl Analyzer {
         Self {
             inner: Mutex::new(AnalyzerBuf { data: vec![0.0; ANALYZER_SIZE], write: 0 }),
             sample_rate: AtomicU32::new(44_100),
+            active_deck: std::sync::atomic::AtomicU8::new(0),
         }
     }
 
-    fn push(&self, samples: &[f32], sample_rate: u32) {
+    pub fn set_active_deck(&self, deck: u8) {
+        self.active_deck.store(deck, Ordering::Relaxed);
+    }
+
+    fn push(&self, samples: &[f32], sample_rate: u32, deck: u8) {
+        if deck != self.active_deck.load(Ordering::Relaxed) {
+            return;
+        }
         self.sample_rate.store(sample_rate, Ordering::Relaxed);
         // Nunca bloqueia a thread de áudio: se a UI estiver lendo, descartamos o bloco.
         if let Ok(mut buf) = self.inner.try_lock() {
@@ -400,7 +452,7 @@ mod tests {
         let params = Arc::new(DspParams::new());
         params.set_enabled(true);
         let analyzer = Arc::new(Analyzer::new());
-        let mut p = Processor::new(params, analyzer);
+        let mut p = Processor::new(params, analyzer, None, 0);
         for i in 0..1000 {
             let s = ((i as f32) * 0.05).sin() * 0.5;
             let out = p.process(s, 0, 1, 44_100);
@@ -413,11 +465,35 @@ mod tests {
         let params = Arc::new(DspParams::new());
         params.set_enabled(true);
         params.set_preamp(12.0);
-        let mut p = Processor::new(params, Arc::new(Analyzer::new()));
+        let mut p = Processor::new(params, Arc::new(Analyzer::new()), None, 0);
         for i in 0..2000 {
             let s = ((i as f32) * 0.03).sin();
             assert!(p.process(s, 0, 1, 48_000).abs() <= 1.0);
         }
+    }
+
+    #[test]
+    fn fader_ramps_linearly() {
+        let f = Fader::new(1.0);
+        f.fade_to(0.0, 2.0);
+        let (a, b) = f.advance(48_000, 48_000);
+        assert_eq!(a, 1.0);
+        assert!((b - 0.5).abs() < 1e-4);
+        f.advance(96_000, 48_000);
+        assert_eq!(f.gain(), 0.0);
+    }
+
+    #[test]
+    fn analyzer_ignores_inactive_deck() {
+        let a = Analyzer::new();
+        a.push(&[0.5; 256], 44_100, 1);
+        let mut out = [0.0f32; 4];
+        a.snapshot(&mut out);
+        assert_eq!(out, [0.0; 4]);
+        a.set_active_deck(1);
+        a.push(&[0.5; 256], 44_100, 1);
+        a.snapshot(&mut out);
+        assert_eq!(out, [0.5; 4]);
     }
 
     #[test]
@@ -426,7 +502,7 @@ mod tests {
         let tone: Vec<f32> = (0..ANALYZER_SIZE)
             .map(|i| (2.0 * std::f32::consts::PI * 1000.0 * i as f32 / 44_100.0).sin() * 0.8)
             .collect();
-        analyzer.push(&tone, 44_100);
+        analyzer.push(&tone, 44_100, 0);
         let mut spectrum = Spectrum::new(32);
         for _ in 0..10 {
             spectrum.update(&analyzer, true);

@@ -3,11 +3,15 @@
 
 use std::io::{ErrorKind, Read, Write};
 use std::net::{SocketAddr, TcpStream};
+use std::sync::Arc;
 use std::sync::mpsc::{self, Receiver, Sender, TryRecvError};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow, bail};
-use native_tls::TlsConnector;
+use anyhow::{Context as _, Result, bail};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls12_signature, verify_tls13_signature};
+use rustls::pki_types::{CertificateDer, ServerName, UnixTime};
+use rustls::{ClientConfig, ClientConnection, DigitallySignedStruct, SignatureScheme, StreamOwned};
 use serde_json::{Value, json};
 
 use super::protocol::{
@@ -136,15 +140,22 @@ impl Conn {
         tcp.set_read_timeout(Some(Duration::from_secs(10)))?;
         tcp.set_write_timeout(Some(Duration::from_secs(5)))?;
         let _ = tcp.set_nodelay(true);
-        // Os aparelhos usam certificado autoassinado.
-        let connector = TlsConnector::builder()
-            .danger_accept_invalid_certs(true)
-            .danger_accept_invalid_hostnames(true)
-            .use_sni(false)
-            .build()?;
-        let stream = connector.connect(&addr.ip().to_string(), tcp).map_err(|e| anyhow!("falha no TLS: {e}"))?;
+        // Mesmo provedor do `online.rs` (ring compila sem CMake/NASM); a falta de troca de chaves
+        // pós-quântica, motivo da depreciação, não importa numa conexão local com o aparelho.
+        #[allow(deprecated)]
+        let provider = Arc::new(rustls::crypto::ring::default_provider());
+        let config = ClientConfig::builder_with_provider(provider.clone())
+            .with_safe_default_protocol_versions()?
+            .dangerous()
+            .with_custom_certificate_verifier(Arc::new(AnyCertificate(provider.signature_verification_algorithms)))
+            .with_no_client_auth();
+        let conn = ClientConnection::new(Arc::new(config), ServerName::IpAddress(addr.ip().into()))?;
+        let mut stream = StreamOwned::new(conn, tcp);
+        while stream.conn.is_handshaking() {
+            stream.conn.complete_io(&mut stream.sock).context("falha no TLS")?;
+        }
         // Leituras curtas: o laço alterna entre comandos da interface e mensagens do aparelho.
-        stream.get_ref().set_read_timeout(Some(POLL))?;
+        stream.sock.set_read_timeout(Some(POLL))?;
         Ok(Self::new(stream))
     }
 
@@ -194,6 +205,46 @@ impl Conn {
             self.send(&msg.source, NS_HEARTBEAT, json!({"type": "PONG"}))?;
         }
         Ok(true)
+    }
+}
+
+/// Os aparelhos usam certificados autoassinados (de uma CA do Google, sem nome de host):
+/// aceita qualquer certificado, mas ainda confere as assinaturas do handshake.
+#[derive(Debug)]
+struct AnyCertificate(WebPkiSupportedAlgorithms);
+
+impl ServerCertVerifier for AnyCertificate {
+    fn verify_server_cert(
+        &self,
+        _end_entity: &CertificateDer<'_>,
+        _intermediates: &[CertificateDer<'_>],
+        _server_name: &ServerName<'_>,
+        _ocsp_response: &[u8],
+        _now: UnixTime,
+    ) -> Result<ServerCertVerified, rustls::Error> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls12_signature(message, cert, dss, &self.0)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, rustls::Error> {
+        verify_tls13_signature(message, cert, dss, &self.0)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_schemes()
     }
 }
 

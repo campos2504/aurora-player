@@ -186,6 +186,25 @@ impl Queue {
         });
     }
 
+    /// Move vários itens para a posição `to` (arrastar e soltar), mantendo a faixa atual.
+    /// Retorna as novas posições dos itens movidos.
+    pub fn move_items(&mut self, indices: &[usize], to: usize) -> Vec<usize> {
+        let order = move_order(self.items.len(), indices, to);
+        self.items = order.iter().map(|&i| self.items[i]).collect();
+        self.pos = self.pos.and_then(|p| order.iter().position(|&i| i == p));
+        moved_positions(&order, indices)
+    }
+
+    /// Remove vários itens (em ordem decrescente, para os índices não se deslocarem).
+    pub fn remove_many(&mut self, indices: &[usize]) {
+        let mut sorted = indices.to_vec();
+        sorted.sort_unstable();
+        sorted.dedup();
+        for &i in sorted.iter().rev() {
+            self.remove(i);
+        }
+    }
+
     /// Remove tudo exceto a faixa atual.
     pub fn clear_upcoming(&mut self) {
         match self.current() {
@@ -210,9 +229,100 @@ impl Queue {
     }
 }
 
+/// Nova ordem (índices antigos) de uma lista de `len` itens após mover `indices` para `to`.
+/// Os itens movidos mantêm a ordem relativa. Soltando acima do primeiro item movido, o bloco
+/// entra antes do alvo; abaixo, entra depois dele (o alvo é sempre a linha sob o cursor).
+pub fn move_order(len: usize, indices: &[usize], to: usize) -> Vec<usize> {
+    let mut moved: Vec<usize> = indices.iter().copied().filter(|&i| i < len).collect();
+    moved.sort_unstable();
+    moved.dedup();
+    if moved.is_empty() || to >= len {
+        return (0..len).collect();
+    }
+    let mut rest: Vec<usize> = (0..len).filter(|i| moved.binary_search(i).is_err()).collect();
+    let at = if moved.binary_search(&to).is_ok() {
+        // Soltou sobre um dos próprios itens: o bloco se junta na posição dele.
+        rest.iter().take_while(|&&i| i < to).count()
+    } else if to > moved[0] {
+        rest.iter().take_while(|&&i| i <= to).count()
+    } else {
+        rest.iter().take_while(|&&i| i < to).count()
+    };
+    rest.splice(at..at, moved);
+    rest
+}
+
+/// Novas posições dos `indices` numa ordem produzida por [`move_order`].
+pub fn moved_positions(order: &[usize], indices: &[usize]) -> Vec<usize> {
+    order.iter().enumerate().filter(|(_, i)| indices.contains(i)).map(|(p, _)| p).collect()
+}
+
+/// Aplica [`move_order`] a um vetor. Retorna as novas posições dos itens movidos.
+pub fn move_indices<T>(items: &mut Vec<T>, indices: &[usize], to: usize) -> Vec<usize> {
+    let order = move_order(items.len(), indices, to);
+    let mut old: Vec<Option<T>> = std::mem::take(items).into_iter().map(Some).collect();
+    *items = order.iter().filter_map(|&i| old[i].take()).collect();
+    moved_positions(&order, indices)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn moved(v: &[char], indices: &[usize], to: usize) -> (String, Vec<usize>) {
+        let mut v = v.to_vec();
+        let pos = move_indices(&mut v, indices, to);
+        (v.into_iter().collect(), pos)
+    }
+
+    #[test]
+    fn move_indices_cases() {
+        let v = ['a', 'b', 'c', 'd', 'e'];
+        // Um item para baixo: ocupa o lugar do alvo.
+        assert_eq!(moved(&v, &[1], 3), ("acdbe".into(), vec![3]));
+        // Um item para cima.
+        assert_eq!(moved(&v, &[3], 1), ("adbce".into(), vec![1]));
+        // Vários, para o fim, mantendo a ordem relativa.
+        assert_eq!(moved(&v, &[3, 1], 4), ("acebd".into(), vec![3, 4]));
+        // Vários, para o começo.
+        assert_eq!(moved(&v, &[2, 4], 0), ("ceabd".into(), vec![0, 1]));
+        // Alvo no meio do bloco: entra depois do alvo.
+        assert_eq!(moved(&v, &[1, 4], 2), ("acbed".into(), vec![2, 3]));
+        // Soltar sobre um item do próprio bloco o reúne ali.
+        assert_eq!(moved(&v, &[0, 2], 2), ("bacde".into(), vec![1, 2]));
+        assert_eq!(moved(&v, &[1, 2], 2), ("abcde".into(), vec![1, 2]));
+        // Índices inválidos ou alvo fora da lista: nada muda.
+        assert_eq!(moved(&v, &[9], 1).0, "abcde");
+        assert_eq!(moved(&v, &[1], 9).0, "abcde");
+    }
+
+    #[test]
+    fn queue_move_items_keeps_current() {
+        let mut q = Queue::default();
+        q.set(vec![10, 11, 12, 13, 14], 2);
+        let pos = q.move_items(&[0, 1], 4);
+        assert_eq!(q.items, vec![12, 13, 14, 10, 11]);
+        assert_eq!(pos, vec![3, 4]);
+        assert_eq!(q.current(), Some(12));
+        assert_eq!(q.pos, Some(0));
+        // Movendo a própria faixa atual.
+        q.move_items(&[0], 2);
+        assert_eq!(q.items, vec![13, 14, 12, 10, 11]);
+        assert_eq!(q.current(), Some(12));
+    }
+
+    #[test]
+    fn queue_remove_many() {
+        let mut q = Queue::default();
+        q.set(vec![10, 11, 12, 13, 14], 3);
+        q.remove_many(&[1, 4, 1]);
+        assert_eq!(q.items, vec![10, 12, 13]);
+        assert_eq!(q.current(), Some(13));
+        // Removendo a atual: passa para a seguinte.
+        q.remove_many(&[0, 2]);
+        assert_eq!(q.items, vec![12]);
+        assert_eq!(q.current(), Some(12));
+    }
 
     #[test]
     fn linear_advance_and_end() {

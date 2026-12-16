@@ -47,6 +47,9 @@ fn main() {
         ("06-settings", Page::Settings),
         ("07-equalizer", Page::Songs),
         ("08-menu", Page::Album(1)),
+        ("09-multi-select", Page::Songs),
+        ("10-multi-menu", Page::Songs),
+        ("11-queue-select", Page::Queue),
     ];
     for (name, page) in shots {
         cx.update_window(window.into(), |view, window, cx| {
@@ -61,6 +64,7 @@ fn main() {
                 }
                 app.popover = None;
                 app.menu = None;
+                app.selection.clear();
                 app.page = *page;
                 app.invalidate_rows();
                 // Espectro e cores fictícios para a foto.
@@ -81,9 +85,17 @@ fn main() {
                     app.menu = Some(ContextMenu {
                         position: gpui::point(px(620.0), px(380.0)),
                         tracks: vec![first],
+                        rows: vec![0],
                         origin: MenuOrigin::Library,
                         show_playlists: false,
                     });
+                }
+                if name.starts_with("09") || name.starts_with("10") || name.starts_with("11") {
+                    app.refresh_rows();
+                    app.selection.set([1, 2, 4]);
+                }
+                if *name == "10-multi-menu" {
+                    app.open_row_menu(2, gpui::point(px(620.0), px(330.0)), cx);
                 }
                 cx.notify();
             });
@@ -97,4 +109,51 @@ fn main() {
         let image = cx.capture_screenshot(window.into()).unwrap();
         composite(&image).save(dir.join(format!("{name}.png"))).unwrap();
     }
+
+    // Arrasta a seleção da fila (linhas 2, 3 e 5) até a linha 7 com eventos de mouse reais.
+    use gpui::{Modifiers, MouseButton, MouseDownEvent, MouseMoveEvent, MouseUpEvent, PlatformInput, point};
+    let (from, to) = (point(px(660.0), px(244.0)), point(px(660.0), px(524.0)));
+    let events = [
+        PlatformInput::MouseDown(MouseDownEvent {
+            button: MouseButton::Left,
+            position: from,
+            modifiers: Modifiers::default(),
+            click_count: 1,
+            first_mouse: false,
+        }),
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: from + point(px(0.0), px(30.0)),
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+        PlatformInput::MouseMove(MouseMoveEvent {
+            position: to,
+            pressed_button: Some(MouseButton::Left),
+            modifiers: Modifiers::default(),
+        }),
+    ];
+    for event in events {
+        cx.update_window(window.into(), |_, window, cx| {
+            window.dispatch_event(event, cx);
+        })
+        .unwrap();
+        cx.run_until_parked();
+    }
+    let image = cx.capture_screenshot(window.into()).unwrap();
+    composite(&image).save(dir.join("12-queue-dragging.png")).unwrap();
+    cx.update_window(window.into(), |_, window, cx| {
+        window.dispatch_event(
+            PlatformInput::MouseUp(MouseUpEvent {
+                button: MouseButton::Left,
+                position: to,
+                modifiers: Modifiers::default(),
+                click_count: 1,
+            }),
+            cx,
+        );
+    })
+    .unwrap();
+    cx.run_until_parked();
+    let image = cx.capture_screenshot(window.into()).unwrap();
+    composite(&image).save(dir.join("13-queue-dropped.png")).unwrap();
 }

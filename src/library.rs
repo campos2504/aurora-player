@@ -12,9 +12,11 @@ use serde::{Deserialize, Serialize};
 
 use crate::paths;
 
+/// Só formatos que o decodificador (symphonia) realmente toca. Opus, WavPack, APE e
+/// Musepack ficam de fora até termos decodificadores para eles.
 pub const AUDIO_EXTENSIONS: &[&str] = &[
-    "mp3", "flac", "ogg", "oga", "opus", "m4a", "m4b", "mp4", "aac", "alac", "wav", "wave", "aif", "aiff", "aifc",
-    "caf", "mka", "webm", "wv", "ape", "mpc",
+    "mp3", "flac", "ogg", "oga", "m4a", "m4b", "mp4", "aac", "alac", "wav", "wave", "aif", "aiff", "aifc", "caf",
+    "mka",
 ];
 
 pub fn is_audio(path: &Path) -> bool {
@@ -44,6 +46,16 @@ pub struct Track {
     /// Cor dominante da capa (0xRRGGBB), usada no tema dinâmico.
     pub accent: Option<u32>,
     pub replay_gain_db: Option<f32>,
+    #[serde(default)]
+    pub replay_gain_album_db: Option<f32>,
+    /// Loudness medida pelo próprio Aurora (EBU R128), quando não há tag ReplayGain.
+    #[serde(default)]
+    pub loudness_lufs: Option<f32>,
+    #[serde(default)]
+    pub peak: Option<f32>,
+    /// Já passou pela análise de loudness (mesmo que ela tenha falhado).
+    #[serde(default)]
+    pub analyzed: bool,
     pub modified: u64,
     #[serde(skip)]
     pub search_key: String,
@@ -203,6 +215,12 @@ impl Library {
             .collect();
     }
 
+    /// Recalcula álbuns/artistas/gêneros depois de mudar capas, sem reordenar as faixas
+    /// (os índices de faixas e álbuns continuam válidos).
+    pub fn refresh_indexes(&mut self) {
+        self.rebuild_indexes();
+    }
+
     pub fn total_duration_ms(&self) -> u64 {
         self.tracks.iter().map(|t| t.duration_ms).sum()
     }
@@ -217,7 +235,12 @@ impl Library {
     }
 
     pub fn save_cache(&self) {
-        let cache = Cache { version: CACHE_VERSION, tracks: self.tracks.clone() };
+        Self::save_tracks_cache(self.tracks.clone());
+    }
+
+    /// Grava o cache a partir de uma cópia das faixas (para rodar em segundo plano).
+    pub fn save_tracks_cache(tracks: Vec<Track>) {
+        let cache = Cache { version: CACHE_VERSION, tracks };
         if let Ok(json) = serde_json::to_vec(&cache) {
             let path = paths::library_cache();
             let tmp = path.with_extension("tmp");
@@ -338,6 +361,8 @@ pub fn read_track(
                 track.track_no = tag.track();
                 track.disc_no = tag.disk();
                 track.replay_gain_db = tag.get_string(ItemKey::ReplayGainTrackGain).and_then(parse_gain);
+                track.replay_gain_album_db = tag.get_string(ItemKey::ReplayGainAlbumGain).and_then(parse_gain);
+                track.peak = tag.get_string(ItemKey::ReplayGainTrackPeak).and_then(|p| p.trim().parse().ok());
                 if let Some(pic) = tag
                     .pictures()
                     .iter()

@@ -118,8 +118,9 @@ impl Aurora {
         };
 
         // A faixa também fica carregada (pausada) no motor local: os controles seguem coerentes
-        // e, ao parar a transmissão, a reprodução retoma daqui.
-        if let Err(err) = self.engine.load(&track.path, start, true) {
+        // e, ao parar a transmissão, a reprodução retoma daqui. Sem gapless/crossfade locais.
+        self.transition = None;
+        if let Err(err) = self.engine.load(&track.path, start, true, self.gain_for(idx)) {
             log::warn!("cast: motor local não carregou {}: {err:#}", track.path.display());
         }
 
@@ -140,28 +141,7 @@ impl Aurora {
             autoplay: !paused,
         })));
 
-        self.now = Some(NowPlaying { track: idx, counted: false });
-        if self.st.dynamic_accent {
-            self.target_accent = accent_from_rgb(track.accent);
-        }
-        if !paused {
-            self.st.push_recent(&track.path);
-        }
-        self.last_lyric_line = None;
-        self.load_lyrics(track.path.clone(), cx);
-        if let Some(media) = &mut self.media {
-            media.set_metadata(
-                &track.title,
-                track.display_artist(),
-                track.display_album(),
-                track.cover.as_deref(),
-                Duration::from_millis(track.duration_ms),
-            );
-            media.set_playback(Some(!paused), start);
-        }
-        self.invalidate_rows();
-        self.mark_dirty();
-        cx.notify();
+        self.became_current(idx, start, !paused, cx);
         true
     }
 
