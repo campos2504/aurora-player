@@ -60,11 +60,13 @@ impl CastState {
         (changed, removed)
     }
 
-    pub fn ensure_server(&mut self) -> std::io::Result<Arc<MediaServer>> {
-        if let Some(s) = &self.server {
+    /// Servidor de mídia escutando em `ip` (o endereço local que alcança o aparelho).
+    pub fn ensure_server(&mut self, ip: IpAddr) -> std::io::Result<Arc<MediaServer>> {
+        if let Some(s) = self.server.as_ref().filter(|s| s.ip() == ip) {
             return Ok(s.clone());
         }
-        let server = Arc::new(MediaServer::start()?);
+        self.server = None;
+        let server = Arc::new(MediaServer::start(ip)?);
         self.server = Some(server.clone());
         Ok(server)
     }

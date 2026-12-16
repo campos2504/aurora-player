@@ -52,7 +52,7 @@ impl Aurora {
             self.notify_toast(format!("Sem rota de rede até {}", device.name));
             return;
         };
-        if let Err(err) = self.cast.ensure_server() {
+        if let Err(err) = self.cast.ensure_server(local_ip) {
             self.notify_toast(format!("Não foi possível iniciar o servidor de mídia: {err}"));
             return;
         }
@@ -83,7 +83,8 @@ impl Aurora {
         let pos = Duration::from_millis(session.position_ms());
         session.send(Command::Stop);
         drop(session);
-        if let Some(server) = &self.cast.server {
+        // Sem sessão, nada fica exposto na rede: o servidor para (e é recriado na próxima).
+        if let Some(server) = self.cast.server.take() {
             server.clear();
         }
         if resume && let Some((idx, counted)) = self.now.as_ref().map(|n| (n.track, n.counted)) {

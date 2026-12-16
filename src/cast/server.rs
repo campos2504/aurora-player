@@ -3,8 +3,9 @@
 
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::net::SocketAddr;
+use std::net::{IpAddr, SocketAddr};
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 
 use tiny_http::{Header, Method, Request, Response, StatusCode};
@@ -16,36 +17,56 @@ struct Served {
     cover: Option<(PathBuf, &'static str)>,
 }
 
+/// Pedidos atendidos ao mesmo tempo; o receptor usa poucas conexões, o resto recebe 503.
+const MAX_HANDLERS: usize = 8;
+
 pub struct MediaServer {
     server: Arc<tiny_http::Server>,
+    ip: IpAddr,
     port: u16,
     current: Arc<Mutex<Option<Served>>>,
 }
 
 impl MediaServer {
-    /// Escuta em todas as interfaces, numa porta livre qualquer.
-    pub fn start() -> io::Result<Self> {
-        Self::bind("0.0.0.0:0".parse().expect("endereço fixo"))
+    /// Escuta só no endereço local que alcança o aparelho, numa porta livre qualquer.
+    pub fn start(ip: IpAddr) -> io::Result<Self> {
+        Self::bind(SocketAddr::new(ip, 0))
     }
 
     pub fn bind(addr: SocketAddr) -> io::Result<Self> {
+        Self::bind_limited(addr, MAX_HANDLERS)
+    }
+
+    fn bind_limited(addr: SocketAddr, max_handlers: usize) -> io::Result<Self> {
         let server = Arc::new(tiny_http::Server::http(addr).map_err(io::Error::other)?);
-        let port = server.server_addr().to_ip().map_or(0, |a| a.port());
+        let bound = server.server_addr().to_ip();
+        let port = bound.map_or(0, |a| a.port());
         let current: Arc<Mutex<Option<Served>>> = Arc::default();
+        let active = Arc::new(AtomicUsize::new(0));
         std::thread::Builder::new().name("cast-http".into()).spawn({
             let server = server.clone();
             let current = current.clone();
             move || {
                 for request in server.incoming_requests() {
+                    let slot = Slot::take(&active);
+                    if active.load(Ordering::Acquire) > max_handlers {
+                        let _ = request.respond(Response::empty(StatusCode(503)));
+                        continue;
+                    }
                     let current = current.clone();
                     // Uma thread por pedido: o receptor abre conexões paralelas e longas.
-                    let _ = std::thread::Builder::new()
-                        .name("cast-http-req".into())
-                        .spawn(move || handle(request, &current));
+                    let _ = std::thread::Builder::new().name("cast-http-req".into()).spawn(move || {
+                        let _slot = slot;
+                        handle(request, &current);
+                    });
                 }
             }
         })?;
-        Ok(Self { server, port, current })
+        Ok(Self { server, ip: bound.map_or(addr.ip(), |a| a.ip()), port, current })
+    }
+
+    pub fn ip(&self) -> IpAddr {
+        self.ip
     }
 
     pub fn port(&self) -> u16 {
@@ -63,6 +84,22 @@ impl MediaServer {
 
     pub fn clear(&self) {
         *self.current.lock().unwrap() = None;
+    }
+}
+
+/// Vaga de atendimento: liberada quando o pedido termina (inclusive em pânico).
+struct Slot(Arc<AtomicUsize>);
+
+impl Slot {
+    fn take(active: &Arc<AtomicUsize>) -> Self {
+        active.fetch_add(1, Ordering::AcqRel);
+        Self(active.clone())
+    }
+}
+
+impl Drop for Slot {
+    fn drop(&mut self) {
+        self.0.fetch_sub(1, Ordering::AcqRel);
     }
 }
 
@@ -336,6 +373,41 @@ mod tests {
         assert_eq!(get(port, "GET", &format!("/t/{token2}/cover"), None).0, 404);
         server.clear();
         assert_eq!(get(port, "GET", &format!("/t/{token2}/audio"), None).0, 404);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn caps_concurrent_handlers_and_stops_on_drop() {
+        let dir = std::env::temp_dir().join(format!("aurora-cast-cap-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        // Arquivo esparso grande: o cliente que não lê prende a vaga escrevendo no socket.
+        let audio = dir.join("grande.flac");
+        File::create(&audio).unwrap().set_len(1 << 30).unwrap();
+
+        let server = MediaServer::bind_limited("127.0.0.1:0".parse().unwrap(), 1).unwrap();
+        assert_eq!(server.ip(), "127.0.0.1".parse::<IpAddr>().unwrap());
+        let port = server.port();
+        let token = server.serve(&audio, "audio/flac", None);
+        let mut busy = TcpStream::connect(("127.0.0.1", port)).unwrap();
+        busy.write_all(format!("GET /t/{token}/audio HTTP/1.1\r\nHost: x\r\n\r\n").as_bytes()).unwrap();
+        let mut first = [0u8; 12];
+        busy.read_exact(&mut first).unwrap();
+        assert_eq!(&first, b"HTTP/1.1 200");
+        assert_eq!(get(port, "GET", &format!("/t/{token}/audio"), Some("bytes=0-9")).0, 503);
+        drop(busy);
+        // Vaga liberada quando o primeiro pedido termina (o envio falha com o cliente fechado).
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while get(port, "GET", &format!("/t/{token}/audio"), Some("bytes=0-9")).0 != 206 {
+            assert!(std::time::Instant::now() < deadline, "vaga não foi liberada");
+            std::thread::sleep(Duration::from_millis(20));
+        }
+
+        drop(server);
+        let deadline = std::time::Instant::now() + Duration::from_secs(5);
+        while TcpStream::connect(("127.0.0.1", port)).is_ok() {
+            assert!(std::time::Instant::now() < deadline, "servidor seguiu escutando");
+            std::thread::sleep(Duration::from_millis(20));
+        }
         let _ = std::fs::remove_dir_all(&dir);
     }
 }
