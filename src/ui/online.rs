@@ -4,11 +4,10 @@ use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
-use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 
-use super::pages::switch;
 use super::theme::Theme;
-use super::widgets::{pill_button, plural};
+use super::widgets::{hint, pill_button, plural, switch_row, titled_card};
 use super::*;
 use crate::assets::Icon;
 use crate::online::{self, CoverDb, CoverQuery, LyricsQuery};
@@ -324,36 +323,19 @@ impl Aurora {
         } else {
             format!("{} sem capa", plural(missing, "álbum", "álbuns"))
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .p(px(20.0))
-            .rounded(px(18.0))
-            .bg(theme.glass)
-            .border_1()
-            .border_color(theme.border)
-            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Internet"))
+        titled_card("Internet", theme)
             .child(
-                div()
-                    .id("set-online")
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.toggle_online(cx);
-                        cx.notify()
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(div().text_size(px(13.0)).child("Buscar letras e capas na internet"))
-                            .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(
-                                "Usa LRCLIB e iTunes/MusicBrainz. Nada é enviado além de artista, álbum e título.",
-                            )),
-                    )
-                    .child(switch(on, theme)),
+                switch_row(
+                    "set-online",
+                    "Buscar letras e capas na internet",
+                    "Usa LRCLIB e iTunes/MusicBrainz. Nada é enviado além de artista, álbum e título.",
+                    on,
+                    theme,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.toggle_online(cx);
+                    cx.notify()
+                })),
             )
             .child(
                 div()
@@ -367,7 +349,7 @@ impl Aurora {
                                 cx.notify()
                             })),
                     )
-                    .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(status)),
+                    .child(hint(status, theme)),
             )
             .into_any_element()
     }

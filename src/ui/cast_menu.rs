@@ -3,11 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, ElementId, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 
-use super::player_bar::BAR_H;
 use super::theme::Theme;
-use super::widgets::{icon, soft_shadow};
+use super::widgets::{danger_item, icon, picker_row, popover_list, separator};
 use super::*;
 use crate::assets::Icon;
 use crate::cast::device::{http_base, local_ip_for};
@@ -100,7 +99,13 @@ impl Aurora {
     }
 
     /// `start_track` durante a transmissão: manda a faixa para o aparelho. `false` se não transmite.
-    pub(super) fn cast_start_track(&mut self, idx: usize, start: Duration, paused: bool, cx: &mut Context<Self>) -> bool {
+    pub(super) fn cast_start_track(
+        &mut self,
+        idx: usize,
+        start: Duration,
+        paused: bool,
+        cx: &mut Context<Self>,
+    ) -> bool {
         if self.cast.session.is_none() {
             return false;
         }
@@ -318,38 +323,21 @@ impl Aurora {
             devices.insert(0, d.clone());
         }
 
-        let mut list = div()
-            .id("cast-panel")
-            .absolute()
-            .bottom(px(BAR_H + 26.0))
-            .right(px(196.0))
-            .w(px(290.0))
-            .p(px(8.0))
-            .rounded(px(20.0))
-            .bg(theme.menu)
-            .border_1()
-            .border_color(theme.border_strong)
-            .shadow(soft_shadow())
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_faint)
-                    .child("TRANSMITIR PARA"),
-            );
+        let mut list = popover_list("cast-panel", 196.0, 290.0, "Transmitir para", theme);
 
         list = list.child(
-            device_row("cast-local", Icon::Volume2, "Este computador", "Saída de áudio local", current.is_none(), theme)
-                .on_click(cx.listener(|this, _, _, cx| {
-                    this.popover = None;
-                    this.cast_disconnect(true, cx);
-                })),
+            picker_row(
+                "cast-local",
+                Icon::Volume2,
+                "Este computador",
+                "Saída de áudio local",
+                current.is_none(),
+                theme,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                this.popover = None;
+                this.cast_disconnect(true, cx);
+            })),
         );
 
         for (i, device) in devices.into_iter().enumerate() {
@@ -361,7 +349,7 @@ impl Aurora {
                 None => device.model.clone(),
             };
             let name = device.name.clone();
-            list = list.child(device_row(("cast-dev", i), Icon::Cast, name, detail, state.is_some(), theme).on_click(
+            list = list.child(picker_row(("cast-dev", i), Icon::Cast, name, detail, state.is_some(), theme).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.popover = None;
                     this.cast_connect(device.clone(), cx);
@@ -388,26 +376,13 @@ impl Aurora {
         }
 
         if current.is_some() {
-            let hover = gpui::hsla(0.0, 0.7, 0.5, 0.18);
-            list = list.child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(theme.border)).child(
-                div()
-                    .id("cast-stop")
-                    .flex()
-                    .items_center()
-                    .gap(px(10.0))
-                    .h(px(34.0))
-                    .px(px(10.0))
-                    .rounded(px(8.0))
-                    .cursor_pointer()
-                    .text_size(px(13.0))
-                    .text_color(theme.danger)
-                    .hover(move |s| s.bg(hover))
-                    .child(icon(Icon::X, 15.0, theme.danger))
-                    .child("Parar transmissão")
-                    .on_click(cx.listener(|this, _, _, cx| {
+            list = list.child(separator(theme)).child(
+                danger_item("cast-stop", Icon::X, "Parar transmissão", theme).h(px(34.0)).on_click(cx.listener(
+                    |this, _, _, cx| {
                         this.popover = None;
                         this.cast_disconnect(true, cx);
-                    })),
+                    },
+                )),
             );
         }
         list.into_any_element()
@@ -433,43 +408,4 @@ impl Aurora {
                 .child(label),
         )
     }
-}
-
-fn device_row(
-    id: impl Into<ElementId>,
-    ic: Icon,
-    name: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-    active: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.glass_active;
-    let color = if active { theme.accent } else { theme.text_muted };
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .h(px(44.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .child(icon(ic, 16.0, color))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(13.0))
-                        .when(active, |el| el.text_color(theme.accent).font_weight(FontWeight::SEMIBOLD))
-                        .child(name.into()),
-                )
-                .child(div().truncate().text_size(px(11.0)).text_color(theme.text_faint).child(detail.into())),
-        )
-        .when(active, |el| el.child(icon(Icon::Check, 14.0, theme.accent)))
 }

@@ -3,12 +3,10 @@
 
 use std::time::{Duration, Instant};
 
-use gpui::{AnyElement, Context, ElementId, FontWeight, SharedString, div, prelude::*, px};
+use gpui::{AnyElement, Context, div, prelude::*, px};
 
-use super::pages::switch;
-use super::player_bar::BAR_H;
 use super::theme::Theme;
-use super::widgets::{icon, pill_button, soft_shadow};
+use super::widgets::{card, card_title, hint, picker_row, pill_button, popover_list, separator, switch_row};
 use super::*;
 use crate::assets::Icon;
 use crate::output::{self, DeviceEntry};
@@ -96,6 +94,14 @@ impl Aurora {
             (Some(out), _) => self.notify_toast(format!("Saída de áudio: {}", out.device)),
             (None, _) => {}
         }
+    }
+
+    /// Escolha numa lista de dispositivos; `close` fecha o popover.
+    fn pick_output(&mut self, device: Option<String>, close: bool, cx: &mut Context<Self>) {
+        if close {
+            self.popover = None;
+        }
+        self.select_output(device, cx);
     }
 
     pub fn set_bit_perfect(&mut self, on: bool, cx: &mut Context<Self>) {
@@ -193,13 +199,8 @@ impl Aurora {
             (None, false) => "Segue o dispositivo escolhido no sistema".into(),
         };
         rows.push(
-            output_row((prefix, 0usize), Icon::Volume2, "Padrão do sistema", detail, system_active, theme)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if close {
-                        this.popover = None;
-                    }
-                    this.select_output(None, cx);
-                }))
+            picker_row((prefix, 0usize), Icon::Volume2, "Padrão do sistema", detail, system_active, theme)
+                .on_click(cx.listener(move |this, _, _, cx| this.pick_output(None, close, cx)))
                 .into_any_element(),
         );
 
@@ -225,13 +226,8 @@ impl Aurora {
             };
             let name = device.name.clone();
             rows.push(
-                output_row((prefix, i + 1), Icon::Volume1, device.name.clone(), detail, active, theme)
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if close {
-                            this.popover = None;
-                        }
-                        this.select_output(Some(name.clone()), cx);
-                    }))
+                picker_row((prefix, i + 1), Icon::Volume1, device.name.clone(), detail, active, theme)
+                    .on_click(cx.listener(move |this, _, _, cx| this.pick_output(Some(name.clone()), close, cx)))
                     .into_any_element(),
             );
         }
@@ -242,7 +238,11 @@ impl Aurora {
                     .py(px(6.0))
                     .text_size(px(12.0))
                     .text_color(theme.text_faint)
-                    .child(if self.audio_out.refreshing { "Procurando dispositivos…" } else { "Nenhum dispositivo encontrado." })
+                    .child(if self.audio_out.refreshing {
+                        "Procurando dispositivos…"
+                    } else {
+                        "Nenhum dispositivo encontrado."
+                    })
                     .into_any_element(),
             );
         }
@@ -251,56 +251,24 @@ impl Aurora {
 
     fn bit_perfect_row(&self, id: &'static str, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let on = self.st.bit_perfect;
-        div()
-            .id(id)
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .cursor_pointer()
-            .on_click(cx.listener(move |this, _, _, cx| this.set_bit_perfect(!on, cx)))
-            .child(
-                div().flex_1().child(div().text_size(px(13.0)).child("Modo bit-perfect")).child(
-                    div().text_size(px(12.0)).text_color(theme.text_muted).child(
-                        "Envia as amostras intactas, na taxa original de cada faixa. Desliga equalizador, \
-                         normalização, crossfade (gapless continua), velocidade e volume digital — o volume \
-                         fica em 100% e deve ser ajustado no DAC ou amplificador.",
-                    ),
-                ),
-            )
-            .child(switch(on, theme))
+        switch_row(
+            id,
+            "Modo bit-perfect",
+            "Envia as amostras intactas, na taxa original de cada faixa. Desliga equalizador, \
+             normalização, crossfade (gapless continua), velocidade e volume digital — o volume \
+             fica em 100% e deve ser ajustado no DAC ou amplificador.",
+            on,
+            theme,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| this.set_bit_perfect(!on, cx)))
     }
 
     // ───────────────────────────── popover ─────────────────────────────
 
     pub(super) fn render_output_menu(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mut panel = div()
-            .id("output-panel")
-            .absolute()
-            .bottom(px(BAR_H + 26.0))
-            .right(px(40.0))
-            .w(px(320.0))
-            .p(px(8.0))
-            .rounded(px(20.0))
-            .bg(theme.menu)
-            .border_1()
-            .border_color(theme.border_strong)
-            .shadow(soft_shadow())
-            .occlude()
-            .flex()
-            .flex_col()
-            .gap(px(2.0))
-            .child(
-                div()
-                    .px(px(10.0))
-                    .py(px(6.0))
-                    .text_size(px(11.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.text_faint)
-                    .child("SAÍDA DE ÁUDIO"),
-            );
-        panel = panel.children(self.output_rows("out-pop", true, theme, cx));
-        panel
-            .child(div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(theme.border))
+        popover_list("output-panel", 40.0, 320.0, "Saída de áudio", theme)
+            .children(self.output_rows("out-pop", true, theme, cx))
+            .child(separator(theme))
             .child(div().px(px(10.0)).py(px(6.0)).child(self.bit_perfect_row("out-pop-bp", theme, cx)))
             .into_any_element()
     }
@@ -325,25 +293,12 @@ impl Aurora {
             (None, Some(err)) => format!("Sem saída de áudio: {err}"),
             (None, None) => "Sem saída de áudio".into(),
         };
-        div()
-            .flex()
-            .flex_col()
-            .gap(px(12.0))
-            .p(px(20.0))
-            .rounded(px(18.0))
-            .bg(theme.glass)
-            .border_1()
-            .border_color(theme.border)
+        card(theme)
             .child(
-                div()
-                    .flex()
-                    .items_center()
-                    .justify_between()
-                    .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Saída de áudio"))
-                    .child(
-                        pill_button("out-refresh", Some(Icon::Refresh), "Atualizar", false, theme)
-                            .on_click(cx.listener(|this, _, _, cx| this.refresh_outputs(cx))),
-                    ),
+                div().flex().items_center().justify_between().child(card_title("Saída de áudio")).child(
+                    pill_button("out-refresh", Some(Icon::Refresh), "Atualizar", false, theme)
+                        .on_click(cx.listener(|this, _, _, cx| this.refresh_outputs(cx))),
+                ),
             )
             .child(
                 div()
@@ -355,48 +310,9 @@ impl Aurora {
                     .bg(theme.glass_strong)
                     .children(self.output_rows("out-set", false, theme, cx)),
             )
-            .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(status))
+            .child(hint(status, theme))
             .child(self.bit_perfect_row("out-set-bp", theme, cx))
             .child(div().text_size(px(12.0)).text_color(theme.text_faint).child(PLATFORM_NOTE))
             .into_any_element()
     }
-}
-
-fn output_row(
-    id: impl Into<ElementId>,
-    ic: Icon,
-    name: impl Into<SharedString>,
-    detail: impl Into<SharedString>,
-    active: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.glass_active;
-    let color = if active { theme.accent } else { theme.text_muted };
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .h(px(44.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .cursor_pointer()
-        .hover(move |s| s.bg(hover))
-        .child(icon(ic, 16.0, color))
-        .child(
-            div()
-                .flex()
-                .flex_col()
-                .flex_1()
-                .min_w_0()
-                .child(
-                    div()
-                        .truncate()
-                        .text_size(px(13.0))
-                        .when(active, |el| el.text_color(theme.accent).font_weight(FontWeight::SEMIBOLD))
-                        .child(name.into()),
-                )
-                .child(div().truncate().text_size(px(11.0)).text_color(theme.text_faint).child(detail.into())),
-        )
-        .when(active, |el| el.child(icon(Icon::Check, 14.0, theme.accent)))
 }

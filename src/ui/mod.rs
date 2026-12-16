@@ -5,6 +5,7 @@ mod dnd;
 mod folder_view;
 mod image_lru;
 mod input;
+mod metrics;
 mod now_playing;
 mod online;
 mod output_menu;
@@ -33,9 +34,9 @@ use gpui::{
 };
 
 use crate::audio::{AudioEngine, EngineEvent};
-use crate::loudness;
 use crate::dsp::{EQ_BANDS, EQ_PRESETS, Spectrum};
 use crate::library::{self, Library, ScanProgress, Track, fold};
+use crate::loudness;
 use crate::lyrics::{self, Lyrics};
 use crate::media::{MediaCommand, SystemMedia};
 use crate::queue::Queue;
@@ -777,12 +778,11 @@ impl Aurora {
         let t = self.library.tracks.get(idx)?;
         match self.st.normalization {
             Normalization::Off => None,
-            Normalization::Track => {
-                t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak)))
-            }
-            Normalization::Album => t.replay_gain_album_db.or_else(|| self.album_gain(idx)).or_else(|| {
-                t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak)))
-            }),
+            Normalization::Track => t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak))),
+            Normalization::Album => t
+                .replay_gain_album_db
+                .or_else(|| self.album_gain(idx))
+                .or_else(|| t.replay_gain_db.or_else(|| t.loudness_lufs.map(|l| loudness::gain_for(l, t.peak)))),
         }
     }
 
@@ -796,7 +796,8 @@ impl Aurora {
             return None;
         }
         let lufs = loudness::album_lufs(measured.iter().map(|&(l, d, _)| (l, d)))?;
-        let peak = measured.iter().filter_map(|m| m.2).fold(None, |acc: Option<f32>, p| Some(acc.map_or(p, |a| a.max(p))));
+        let peak =
+            measured.iter().filter_map(|m| m.2).fold(None, |acc: Option<f32>, p| Some(acc.map_or(p, |a| a.max(p))));
         Some(loudness::gain_for(lufs, peak))
     }
 

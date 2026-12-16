@@ -4,10 +4,10 @@
 use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 
-use gpui::{AnyElement, Context, div, prelude::*, px};
+use gpui::{AnyElement, Context, prelude::*};
 
-use super::pages::switch;
 use super::theme::Theme;
+use super::widgets::toggle_row;
 use super::*;
 use crate::paths;
 use crate::watch::{self, ChangeSet, LibraryWatcher, Update};
@@ -212,24 +212,9 @@ impl Aurora {
         } else {
             "Músicas adicionadas, alteradas, movidas ou apagadas nas pastas entram sozinhas.".to_string()
         };
-        div()
-            .id("set-auto-update")
-            .flex()
-            .items_center()
-            .gap(px(16.0))
-            .cursor_pointer()
-            .on_click(cx.listener(|this, _, _, cx| {
-                this.st.auto_update = !this.st.auto_update;
-                this.mark_dirty();
-                cx.notify()
-            }))
-            .child(
-                div()
-                    .flex_1()
-                    .child(div().text_size(px(13.0)).child("Atualizar a biblioteca automaticamente"))
-                    .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(hint)),
-            )
-            .child(switch(on, theme))
-            .into_any_element()
+        toggle_row("set-auto-update", "Atualizar a biblioteca automaticamente", hint, on, theme, cx, |a| {
+            a.st.auto_update = !a.st.auto_update
+        })
+        .into_any_element()
     }
 }

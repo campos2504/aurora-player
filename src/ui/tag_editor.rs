@@ -679,7 +679,7 @@ impl Aurora {
             .flex()
             .items_center()
             .justify_center()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.45))
+            .bg(super::widgets::dim_color())
             .occlude()
             .child(
                 div()
@@ -863,7 +863,7 @@ impl Aurora {
                         .bg(theme.accent)
                         .text_size(px(10.0))
                         .font_weight(FontWeight::BOLD)
-                        .text_color(gpui::hsla(0.0, 0.0, 0.06, 1.0))
+                        .text_color(theme.on_accent)
                         .child("NOVA"),
                 )
             }))

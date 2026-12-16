@@ -7,12 +7,12 @@ use gpui::{
 };
 
 use super::input::{InputStyle, TextInputEvent};
+use super::metrics::SIDEBAR_W;
 use super::theme::Theme;
-use super::widgets::{icon, icon_button};
+use super::widgets::{icon, icon_button, nav_item, section_header, section_title};
 use super::*;
 use crate::assets::Icon;
 
-pub const SIDEBAR_W: f32 = 248.0;
 /// Capas mantidas decodificadas na memória (miniaturas ≈ 64–800 KB cada).
 const COVER_CACHE_ITEMS: usize = 320;
 
@@ -155,22 +155,22 @@ impl Render for Aurora {
             .child(
                 // Todas as capas da janela passam por um cache com limite (LRU).
                 gpui::image_cache(super::image_lru::lru_images("covers", COVER_CACHE_ITEMS)).size_full().child(
-                div()
-                    .flex()
-                    .flex_col()
-                    .size_full()
-                    .child(
-                        div().flex().flex_1().min_h_0().child(self.render_sidebar(&theme, window, cx)).child(
-                            div()
-                                .flex()
-                                .flex_col()
-                                .flex_1()
-                                .min_w_0()
-                                .child(self.render_header(&theme, window, cx))
-                                .child(div().flex_1().min_h_0().child(self.render_page(&theme, window, cx))),
-                        ),
-                    )
-                    .child(self.render_player_bar(&theme, window, cx)),
+                    div()
+                        .flex()
+                        .flex_col()
+                        .size_full()
+                        .child(
+                            div().flex().flex_1().min_h_0().child(self.render_sidebar(&theme, window, cx)).child(
+                                div()
+                                    .flex()
+                                    .flex_col()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(self.render_header(&theme, window, cx))
+                                    .child(div().flex_1().min_h_0().child(self.render_page(&theme, window, cx))),
+                            ),
+                        )
+                        .child(self.render_player_bar(&theme, window, cx)),
                 ),
             )
             .children(self.render_overlays(&theme, window, cx))
@@ -310,28 +310,19 @@ impl Aurora {
                     .child(item("nav-added", Icon::Calendar, "Adicionadas".into(), None, Page::RecentlyAdded, cx))
                     .child(item("nav-top", Icon::Trending, "Mais tocadas".into(), None, Page::MostPlayed, cx))
                     .child(smart)
-                    .child(
-                        div()
-                            .flex()
-                            .items_center()
-                            .justify_between()
-                            .pr(px(2.0))
-                            .child(section_title("Playlists", theme))
-                            .child(
-                                div()
-                                    .flex()
-                                    .mt(px(14.0))
-                                    .child(
-                                        icon_button("pl-import", Icon::FileUp, 14.0, theme.text_muted, theme)
-                                            .on_click(cx.listener(|this, _, _, cx| this.import_playlist(cx))),
-                                    )
-                                    .child(icon_button("pl-new", Icon::Plus, 14.0, theme.text_muted, theme).on_click(
-                                        cx.listener(|this, _, window, cx| {
-                                            this.open_modal(ModalKind::NewPlaylist { tracks: Vec::new() }, window, cx)
-                                        }),
-                                    )),
-                            ),
-                    )
+                    .child(section_header(
+                        "Playlists",
+                        [
+                            icon_button("pl-import", Icon::FileUp, 14.0, theme.text_muted, theme)
+                                .on_click(cx.listener(|this, _, _, cx| this.import_playlist(cx))),
+                            icon_button("pl-new", Icon::Plus, 14.0, theme.text_muted, theme).on_click(cx.listener(
+                                |this, _, window, cx| {
+                                    this.open_modal(ModalKind::NewPlaylist { tracks: Vec::new() }, window, cx)
+                                },
+                            )),
+                        ],
+                        theme,
+                    ))
                     .child(playlists)
                     .when(self.st.playlists.is_empty(), |el| {
                         el.child(
@@ -471,6 +462,19 @@ impl Aurora {
     fn render_header(&mut self, theme: &Theme, _window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let can_back = !self.history.is_empty();
         let windows = cfg!(target_os = "windows");
+        let badge = |ic: Icon, color: Hsla, bg: Hsla| {
+            div()
+                .flex()
+                .items_center()
+                .gap(px(6.0))
+                .px(px(10.0))
+                .h(px(26.0))
+                .rounded_full()
+                .bg(bg)
+                .text_size(px(11.0))
+                .text_color(color)
+                .child(icon(ic, 12.0, color))
+        };
         div()
             .h(px(52.0))
             .flex_none()
@@ -491,20 +495,10 @@ impl Aurora {
             .child(drag_region().flex_1().h_full())
             .when(self.st.eq_enabled, |el| {
                 el.child(
-                    div()
+                    badge(Icon::Sliders, theme.accent, theme.accent_alpha(0.16))
                         .id("eq-badge")
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(10.0))
-                        .h(px(26.0))
-                        .rounded_full()
-                        .bg(theme.accent_alpha(0.16))
-                        .text_color(theme.accent)
-                        .text_size(px(11.0))
                         .font_weight(FontWeight::SEMIBOLD)
                         .cursor_pointer()
-                        .child(icon(Icon::Sliders, 12.0, theme.accent))
                         .child(format!("EQ · {}", self.st.eq_preset))
                         .on_click(cx.listener(|this, _, _, cx| {
                             this.popover = Some(Popover::Equalizer);
@@ -520,20 +514,7 @@ impl Aurora {
                         format!("{}:{:02}", left / 60, left % 60)
                     }
                 };
-                el.child(
-                    div()
-                        .flex()
-                        .items_center()
-                        .gap(px(6.0))
-                        .px(px(10.0))
-                        .h(px(26.0))
-                        .rounded_full()
-                        .bg(theme.glass_strong)
-                        .text_size(px(11.0))
-                        .text_color(theme.text_muted)
-                        .child(icon(Icon::Moon, 12.0, theme.text_muted))
-                        .child(label),
-                )
+                el.child(badge(Icon::Moon, theme.text_muted, theme.glass_strong).child(label))
             })
             .child(div().w(px(if windows { 8.0 } else { 16.0 })))
             .when(windows, |el| el.child(window_controls(theme)))
@@ -676,49 +657,6 @@ fn brand(theme: &Theme) -> impl IntoElement {
                 .child(icon(Icon::Wave, 14.0, gpui::white())),
         )
         .child(div().text_size(px(17.0)).font_weight(FontWeight::BOLD).child("Aurora"))
-}
-
-pub(super) fn section_title(label: &'static str, theme: &Theme) -> impl IntoElement {
-    div()
-        .flex_none()
-        .px(px(12.0))
-        .pt(px(16.0))
-        .pb(px(6.0))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.text_faint)
-        .child(label.to_uppercase())
-}
-
-pub(super) fn nav_item(
-    id: impl Into<gpui::ElementId>,
-    ic: Icon,
-    label: SharedString,
-    count: Option<usize>,
-    selected: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.glass_hover;
-    div()
-        .id(id)
-        .flex()
-        .flex_none()
-        .items_center()
-        .gap(px(12.0))
-        .h(px(34.0))
-        .px(px(12.0))
-        .rounded(px(9.0))
-        .cursor_pointer()
-        .text_size(px(13.0))
-        .when(selected, |el| {
-            el.bg(theme.glass_active).border_1().border_color(theme.border).font_weight(FontWeight::SEMIBOLD)
-        })
-        .when(!selected, |el| el.text_color(theme.text_muted).hover(move |s| s.bg(hover)))
-        .child(icon(ic, 16.0, if selected { theme.accent } else { theme.text_muted }))
-        .child(div().flex_1().min_w_0().truncate().child(label))
-        .when_some(count.filter(|c| *c > 0), |el, c| {
-            el.child(div().text_size(px(11.0)).text_color(theme.text_faint).child(c.to_string()))
-        })
 }
 
 fn window_controls(theme: &Theme) -> AnyElement {

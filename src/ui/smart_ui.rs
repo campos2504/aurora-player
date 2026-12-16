@@ -6,10 +6,11 @@ use gpui::{
 };
 
 use super::input::{InputStyle, TextInputEvent};
-use super::overlays::{menu_heading, menu_item};
 use super::theme::Theme;
-use super::view::{nav_item, section_title};
-use super::widgets::{icon, icon_button, pill_button, plural, soft_shadow};
+use super::widgets::{
+    backdrop_layer, centered, dialog, dim_color, field_surface, icon, icon_button, input_box, menu_heading, menu_item,
+    menu_panel, nav_item, pill_button, plural, section_header, segment_group, segment_option, switch,
+};
 use super::*;
 use crate::assets::Icon;
 use crate::smart::{self, FIELDS, Field, Kind, Op, Rule, SORTS, SmartPlaylist, SmartSort};
@@ -53,17 +54,21 @@ enum DropKind {
 }
 
 impl Aurora {
-    pub fn smart_rows(&self, i: usize) -> Vec<usize> {
-        let Some(pl) = self.st.smart_playlists.get(i) else { return Vec::new() };
-        let stats = smart::Stats {
+    /// Estatísticas de escuta usadas pelas regras das playlists inteligentes.
+    fn smart_stats(&self) -> smart::Stats<'_> {
+        smart::Stats {
             favorites: &self.st.favorites,
             play_counts: &self.st.play_counts,
             last_played: &self.st.last_played,
             ratings: &self.st.ratings,
             now: smart::now_secs(),
             seed: self.smart.seed,
-        };
-        pl.evaluate(&self.library, &stats)
+        }
+    }
+
+    pub fn smart_rows(&self, i: usize) -> Vec<usize> {
+        let Some(pl) = self.st.smart_playlists.get(i) else { return Vec::new() };
+        pl.evaluate(&self.library, &self.smart_stats())
     }
 
     fn smart_input(
@@ -196,20 +201,12 @@ impl Aurora {
 
     pub fn render_smart_section(&mut self, theme: &Theme, cx: &mut Context<Self>) -> impl IntoElement {
         let page = self.page;
-        let mut list = div().flex().flex_col().gap(px(2.0)).child(
-            div()
-                .flex()
-                .items_center()
-                .justify_between()
-                .pr(px(2.0))
-                .child(section_title("Playlists inteligentes", theme))
-                .child(
-                    div().mt(px(14.0)).child(
-                        icon_button("smart-new", Icon::Plus, 14.0, theme.text_muted, theme)
-                            .on_click(cx.listener(|this, _, window, cx| this.open_smart_editor(None, window, cx))),
-                    ),
-                ),
-        );
+        let mut list = div().flex().flex_col().gap(px(2.0)).child(section_header(
+            "Playlists inteligentes",
+            [icon_button("smart-new", Icon::Plus, 14.0, theme.text_muted, theme)
+                .on_click(cx.listener(|this, _, window, cx| this.open_smart_editor(None, window, cx)))],
+            theme,
+        ));
         for (i, pl) in self.st.smart_playlists.iter().enumerate() {
             list = list.child(
                 nav_item(("smart", i), Icon::Wand, pl.name.clone().into(), None, page == Page::Smart(i), theme)
@@ -243,14 +240,8 @@ impl Aurora {
     }
 
     fn smart_backdrop(&self, id: &'static str, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id(id)
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .bg(gpui::hsla(0.0, 0.0, 0.0, 0.45))
-            .occlude()
+        backdrop_layer(id)
+            .bg(dim_color())
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -301,15 +292,7 @@ impl Aurora {
         let count = match &editor.preview {
             Some((d, n)) if *d == draft => *n,
             _ => {
-                let stats = smart::Stats {
-                    favorites: &self.st.favorites,
-                    play_counts: &self.st.play_counts,
-                    last_played: &self.st.last_played,
-                    ratings: &self.st.ratings,
-                    now: smart::now_secs(),
-                    seed: self.smart.seed,
-                };
-                let n = draft.evaluate(&self.library, &stats).len();
+                let n = draft.evaluate(&self.library, &self.smart_stats()).len();
                 if let Some(e) = &mut self.smart.editor {
                     e.preview = Some((draft, n));
                 }
@@ -374,25 +357,12 @@ impl Aurora {
         }
 
         let toggle = |id: &'static str, label: &'static str, active: bool, all: bool, cx: &mut Context<Self>| {
-            let hover = theme.glass_active;
-            div()
-                .id(id)
-                .px(px(12.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .text_size(px(12.0))
-                .when(active, |el| {
-                    el.bg(theme.accent).text_color(gpui::hsla(0.0, 0.0, 0.06, 1.0)).font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(!active, |el| el.text_color(theme.text_muted).hover(move |s| s.bg(hover)))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if let Some(e) = &mut this.smart.editor {
-                        e.match_all = all;
-                    }
-                    cx.notify()
-                }))
+            segment_option(id, label, active, theme).on_click(cx.listener(move |this, _, _, cx| {
+                if let Some(e) = &mut this.smart.editor {
+                    e.match_all = all;
+                }
+                cx.notify()
+            }))
         };
 
         let limit_on = editor.limit_on;
@@ -414,16 +384,13 @@ impl Aurora {
                     .gap(px(8.0))
                     .text_size(px(13.0))
                     .child("Incluir faixas que atendem a")
-                    .child(
-                        div()
-                            .flex()
-                            .gap(px(4.0))
-                            .p(px(3.0))
-                            .rounded(px(10.0))
-                            .bg(theme.glass_strong)
-                            .child(toggle("smart-all", "todas", match_all, true, cx))
-                            .child(toggle("smart-any", "qualquer uma", !match_all, false, cx)),
-                    )
+                    .child(segment_group(theme).child(toggle("smart-all", "todas", match_all, true, cx)).child(toggle(
+                        "smart-any",
+                        "qualquer uma",
+                        !match_all,
+                        false,
+                        cx,
+                    )))
                     .child("das regras:"),
             )
             .child(div().id("smart-rules").flex_shrink(1.0).min_h_0().overflow_y_scroll().child(rules))
@@ -459,7 +426,7 @@ impl Aurora {
                             .items_center()
                             .gap(px(8.0))
                             .cursor_pointer()
-                            .child(super::pages::switch(limit_on, theme))
+                            .child(switch(limit_on, theme))
                             .child("Limitar a")
                             .on_click(cx.listener(|this, _, _, cx| {
                                 if let Some(e) = &mut this.smart.editor {
@@ -507,20 +474,7 @@ impl Aurora {
     fn render_smart_dropdown(&mut self, theme: &Theme, cx: &mut Context<Self>) -> Option<AnyElement> {
         let editor = self.smart.editor.as_ref()?;
         let (kind, position) = editor.dropdown?;
-        let mut list = div()
-            .id("smart-dropdown")
-            .w(px(220.0))
-            .p(px(6.0))
-            .rounded(px(14.0))
-            .bg(theme.menu)
-            .border_1()
-            .border_color(theme.border_strong)
-            .shadow(soft_shadow())
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut list = menu_panel("smart-dropdown", 220.0, theme);
         match kind {
             DropKind::Field(k) => {
                 let current = editor.rules.get(k)?.field;
@@ -577,13 +531,7 @@ impl Aurora {
             }
         }
         // Clicar fora fecha só o menu, mantendo o editor aberto.
-        let catcher = div()
-            .id("smart-dropdown-backdrop")
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .occlude()
+        let catcher = backdrop_layer("smart-dropdown-backdrop")
             .on_mouse_down(MouseButton::Left, cx.listener(|this, _, _, cx| this.close_smart_dropdown(cx)));
         Some(
             div()
@@ -613,27 +561,6 @@ impl Aurora {
     }
 }
 
-fn centered(child: impl IntoElement) -> AnyElement {
-    div().absolute().top_0().left_0().size_full().flex().items_center().justify_center().child(child).into_any_element()
-}
-
-fn dialog(id: &'static str, width: f32, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    div()
-        .id(id)
-        .w(px(width))
-        .p(px(24.0))
-        .rounded(px(22.0))
-        .bg(theme.menu)
-        .border_1()
-        .border_color(theme.border_strong)
-        .shadow(soft_shadow())
-        .flex()
-        .flex_col()
-        .gap(px(14.0))
-        .occlude()
-        .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-}
-
 fn dropdown_button(
     id: impl Into<gpui::ElementId>,
     label: &str,
@@ -641,45 +568,13 @@ fn dropdown_button(
     theme: &Theme,
 ) -> gpui::Stateful<gpui::Div> {
     let hover = theme.glass_active;
-    div()
+    field_surface(theme)
         .id(id)
-        .flex()
         .flex_none()
-        .items_center()
         .gap(px(6.0))
         .w(px(width))
-        .h(px(34.0))
-        .px(px(12.0))
-        .rounded(px(10.0))
-        .bg(theme.glass_strong)
-        .border_1()
-        .border_color(theme.border)
         .cursor_pointer()
-        .text_size(px(13.0))
         .hover(move |s| s.bg(hover))
         .child(div().flex_1().min_w_0().truncate().child(label.to_string()))
         .child(icon(Icon::ChevronDown, 13.0, theme.text_muted))
-}
-
-/// Caixa com um `TextInput`; clicar nela foca o campo.
-fn input_box(input: &Entity<TextInput>, window: &Window, cx: &App, theme: &Theme) -> gpui::Div {
-    let focused = input.focus_handle(cx).is_focused(window);
-    let handle = input.clone();
-    div()
-        .flex()
-        .items_center()
-        .min_w_0()
-        .h(px(34.0))
-        .px(px(12.0))
-        .rounded(px(10.0))
-        .bg(theme.glass_strong)
-        .border_1()
-        .border_color(if focused { theme.accent_alpha(0.7) } else { theme.border })
-        .cursor_text()
-        .text_size(px(13.0))
-        .on_mouse_down(MouseButton::Left, move |_, window, cx| {
-            window.focus(&handle.focus_handle(cx), cx);
-            cx.stop_propagation();
-        })
-        .child(input.clone())
 }

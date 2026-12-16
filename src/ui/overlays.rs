@@ -3,14 +3,17 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, Entity, Focusable, FontWeight, MouseButton, MouseDownEvent, SharedString, Window, anchored,
-    deferred, div, point, prelude::*, px,
+    AnyElement, Context, Entity, FontWeight, MouseButton, MouseDownEvent, SharedString, Window, anchored, deferred,
+    div, point, prelude::*, px,
 };
 
 use super::input::{InputStyle, TextInputEvent};
-use super::player_bar::BAR_H;
+use super::metrics::BAR_H;
 use super::theme::Theme;
-use super::widgets::{bounds_probe, glow, icon, pill_button, soft_shadow};
+use super::widgets::{
+    backdrop_layer, bounds_probe, centered, danger_item, dialog, dim_color, floating_surface, glow, icon, input_box,
+    menu_header, menu_item, menu_panel, pill_button, popover_list, popover_panel, separator, soft_shadow, switch,
+};
 use super::*;
 use crate::assets::Icon;
 use crate::dsp::{EQ_LABELS, EQ_MAX_DB, EQ_PRESETS};
@@ -58,7 +61,7 @@ impl Aurora {
                     .justify_center()
                     .opacity(opacity)
                     .child(
-                        div()
+                        floating_surface(theme)
                             .flex()
                             .items_center()
                             .gap(px(10.0))
@@ -66,10 +69,6 @@ impl Aurora {
                             .px(px(18.0))
                             .py(px(10.0))
                             .rounded_full()
-                            .bg(theme.menu)
-                            .border_1()
-                            .border_color(theme.border_strong)
-                            .shadow(soft_shadow())
                             .text_size(px(13.0))
                             .child(icon(Icon::Info, 15.0, theme.accent))
                             .child(div().truncate().child(msg.clone())),
@@ -117,14 +116,8 @@ impl Aurora {
     }
 
     fn backdrop(&self, id: &'static str, dim: bool, cx: &mut Context<Self>) -> AnyElement {
-        div()
-            .id(id)
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .when(dim, |el| el.bg(gpui::hsla(0.0, 0.0, 0.0, 0.45)))
-            .occlude()
+        backdrop_layer(id)
+            .when(dim, |el| el.bg(dim_color()))
             .on_mouse_down(
                 MouseButton::Left,
                 cx.listener(|this, _, window, cx| {
@@ -147,18 +140,6 @@ impl Aurora {
             .into_any_element()
     }
 
-    fn panel(&self, theme: &Theme) -> gpui::Div {
-        div()
-            .absolute()
-            .bottom(px(BAR_H + 26.0))
-            .rounded(px(20.0))
-            .bg(theme.menu)
-            .border_1()
-            .border_color(theme.border_strong)
-            .shadow(soft_shadow())
-            .occlude()
-    }
-
     // ───────────────────────────── equalizador ─────────────────────────────
 
     fn render_equalizer(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
@@ -175,9 +156,7 @@ impl Aurora {
                     .cursor_pointer()
                     .text_size(px(12.0))
                     .when(active, |el| {
-                        el.bg(theme.accent)
-                            .text_color(gpui::hsla(0.0, 0.0, 0.06, 1.0))
-                            .font_weight(FontWeight::SEMIBOLD)
+                        el.bg(theme.accent).text_color(theme.on_accent).font_weight(FontWeight::SEMIBOLD)
                     })
                     .when(!active, |el| {
                         el.bg(theme.glass_strong).text_color(theme.text_muted).hover(|s| s.bg(theme.glass_active))
@@ -205,7 +184,7 @@ impl Aurora {
             ));
         }
 
-        self.panel(theme)
+        popover_panel(theme)
             .id("eq-panel")
             .right(px(14.0))
             .w(px(560.0))
@@ -236,7 +215,7 @@ impl Aurora {
                                 this.set_eq_enabled(on);
                                 cx.notify()
                             }))
-                            .child(super::pages::switch(enabled, theme)),
+                            .child(switch(enabled, theme)),
                     ),
             )
             .child(presets)
@@ -335,9 +314,7 @@ impl Aurora {
     // ───────────────────────────── velocidade e timer ─────────────────────────────
 
     fn render_speed(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let mut list =
-            self.panel(theme).id("speed-panel").right(px(150.0)).w(px(180.0)).p(px(8.0)).flex().flex_col().gap(px(2.0));
-        list = list.child(menu_heading("Velocidade", theme));
+        let mut list = popover_list("speed-panel", 150.0, 180.0, "Velocidade", theme);
         for &s in SPEEDS {
             let active = (self.st.speed - s).abs() < 0.01;
             list = list.child(
@@ -363,15 +340,12 @@ impl Aurora {
             ("2 horas", None, 120),
             ("Ao fim da faixa", Some(SleepTimer::EndOfTrack), 0),
         ];
-        let mut list =
-            self.panel(theme).id("sleep-panel").right(px(110.0)).w(px(200.0)).p(px(8.0)).flex().flex_col().gap(px(2.0));
-        list = list.child(menu_heading("Timer de sono", theme));
+        let mut list = popover_list("sleep-panel", 110.0, 200.0, "Timer de sono", theme);
         for (i, (label, special, mins)) in options.into_iter().enumerate() {
-            let active = match (self.sleep, special, mins) {
-                (None, None, 0) => true,
-                (Some(SleepTimer::EndOfTrack), Some(SleepTimer::EndOfTrack), _) => true,
-                _ => false,
-            };
+            let active = matches!(
+                (self.sleep, special, mins),
+                (None, None, 0) | (Some(SleepTimer::EndOfTrack), Some(SleepTimer::EndOfTrack), _)
+            );
             list = list.child(menu_item(("sleep", i), Some(Icon::Moon), label.to_string(), active, theme).on_click(
                 cx.listener(move |this, _, _, cx| {
                     this.sleep = match (special, mins) {
@@ -411,63 +385,17 @@ impl Aurora {
         let artist = single.then(|| self.library.artists.iter().position(|a| a.tracks.contains(&first))).flatten();
         let path = single.then(|| self.track(first).map(|t| t.file_path().to_path_buf())).flatten();
 
-        let mut body = div()
-            .id("ctx-menu")
-            .w(px(250.0))
-            .p(px(6.0))
-            .rounded(px(14.0))
-            .bg(theme.menu)
-            .border_1()
-            .border_color(theme.border_strong)
-            .shadow(soft_shadow())
-            .flex()
-            .flex_col()
-            .gap(px(1.0))
-            .occlude()
-            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation());
+        let mut body = menu_panel("ctx-menu", 250.0, theme);
 
         if !single {
-            body = body.child(
-                div()
-                    .px(px(10.0))
-                    .pt(px(6.0))
-                    .pb(px(8.0))
-                    .mb(px(4.0))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(13.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .child(format!("{} faixas selecionadas", tracks.len())),
-                    )
-                    .child(div().truncate().text_size(px(11.0)).text_color(theme.text_muted).child(
-                        super::widgets::format_long(
-                            tracks.iter().filter_map(|&t| self.track(t)).map(|t| t.duration_ms).sum(),
-                        ),
-                    )),
-            );
+            let total = tracks.iter().filter_map(|&t| self.track(t)).map(|t| t.duration_ms).sum();
+            body = body.child(menu_header(
+                format!("{} faixas selecionadas", tracks.len()),
+                super::widgets::format_long(total),
+                theme,
+            ));
         } else if let Some(t) = self.track(first) {
-            body = body.child(
-                div()
-                    .px(px(10.0))
-                    .pt(px(6.0))
-                    .pb(px(8.0))
-                    .mb(px(4.0))
-                    .border_b_1()
-                    .border_color(theme.border)
-                    .child(
-                        div().truncate().text_size(px(13.0)).font_weight(FontWeight::SEMIBOLD).child(t.title.clone()),
-                    )
-                    .child(
-                        div()
-                            .truncate()
-                            .text_size(px(11.0))
-                            .text_color(theme.text_muted)
-                            .child(t.display_artist().to_string()),
-                    ),
-            );
+            body = body.child(menu_header(t.title.clone(), t.display_artist().to_string(), theme));
         }
 
         if show_playlists {
@@ -658,18 +586,20 @@ impl Aurora {
                                 })),
                             );
                     }
-                    body = body.child(danger_item("m-rm-pl", "Remover da playlist", theme).on_click(cx.listener({
-                        let tracks = tracks.clone();
-                        move |this, _, _, cx| {
-                            this.remove_from_playlist_many(playlist, &tracks);
-                            this.selection.clear();
-                            close(this, cx)
-                        }
-                    })));
+                    body = body.child(danger_item("m-rm-pl", Icon::Trash, "Remover da playlist", theme).on_click(
+                        cx.listener({
+                            let tracks = tracks.clone();
+                            move |this, _, _, cx| {
+                                this.remove_from_playlist_many(playlist, &tracks);
+                                this.selection.clear();
+                                close(this, cx)
+                            }
+                        }),
+                    ));
                 }
                 MenuOrigin::Queue => {
                     body = body.child(separator(theme)).child(
-                        danger_item("m-rm-q", "Remover da fila", theme).on_click(cx.listener({
+                        danger_item("m-rm-q", Icon::Trash, "Remover da fila", theme).on_click(cx.listener({
                             let rows = rows.clone();
                             move |this, _, _, cx| {
                                 this.remove_queue_rows(&rows, cx);
@@ -710,84 +640,41 @@ impl Aurora {
         let needs_input = !danger;
         let input = modal.input.clone();
         input.update(cx, |input, _| input.set_style(InputStyle::from_theme(theme)));
-        let focused = input.focus_handle(cx).is_focused(window);
 
-        let field = div()
-            .id("modal-input")
-            .flex()
-            .items_center()
-            .h(px(42.0))
-            .px(px(14.0))
-            .rounded(px(12.0))
-            .bg(theme.glass_strong)
-            .border_1()
-            .border_color(if focused { theme.accent_alpha(0.7) } else { theme.border })
-            .cursor_text()
-            .text_size(px(14.0))
-            .on_mouse_down(
-                MouseButton::Left,
-                cx.listener(|this, _, window, cx| {
-                    if let Some(m) = &this.modal {
-                        window.focus(&m.input.focus_handle(cx), cx);
-                    }
-                    cx.stop_propagation();
-                }),
-            )
-            .child(input);
+        let field = input_box(&input, window, cx, theme).h(px(42.0)).px(px(14.0)).rounded(px(12.0)).text_size(px(14.0));
 
-        div()
-            .absolute()
-            .top_0()
-            .left_0()
-            .size_full()
-            .flex()
-            .items_center()
-            .justify_center()
-            .child(
-                div()
-                    .id("modal")
-                    .w(px(420.0))
-                    .p(px(24.0))
-                    .rounded(px(22.0))
-                    .bg(theme.menu)
-                    .border_1()
-                    .border_color(theme.border_strong)
-                    .shadow(soft_shadow())
-                    .flex()
-                    .flex_col()
-                    .gap(px(16.0))
-                    .occlude()
-                    .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
-                    .child(div().text_size(px(18.0)).font_weight(FontWeight::BOLD).child(title))
-                    .when(danger, |el| {
-                        el.child(
-                            div()
-                                .text_size(px(13.0))
-                                .text_color(theme.text_muted)
-                                .child("As músicas continuam na biblioteca; só a playlist é removida."),
-                        )
-                    })
-                    .when(needs_input, |el| el.child(field))
-                    .child(
+        centered(
+            dialog("modal", 420.0, theme)
+                .gap(px(16.0))
+                .child(div().text_size(px(18.0)).font_weight(FontWeight::BOLD).child(title))
+                .when(danger, |el| {
+                    el.child(
                         div()
-                            .flex()
-                            .justify_end()
-                            .gap(px(10.0))
-                            .child(pill_button("modal-cancel", None, "Cancelar", false, theme).on_click(cx.listener(
-                                |this, _, window, cx| {
-                                    this.modal = None;
-                                    window.focus(&this.focus, cx);
-                                    cx.notify()
-                                },
-                            )))
-                            .child(
-                                pill_button("modal-ok", None, confirm, true, theme)
-                                    .when(danger, |el| el.bg(theme.danger))
-                                    .on_click(cx.listener(|this, _, window, cx| this.confirm_modal(window, cx))),
-                            ),
-                    ),
-            )
-            .into_any_element()
+                            .text_size(px(13.0))
+                            .text_color(theme.text_muted)
+                            .child("As músicas continuam na biblioteca; só a playlist é removida."),
+                    )
+                })
+                .when(needs_input, |el| el.child(field))
+                .child(
+                    div()
+                        .flex()
+                        .justify_end()
+                        .gap(px(10.0))
+                        .child(pill_button("modal-cancel", None, "Cancelar", false, theme).on_click(cx.listener(
+                            |this, _, window, cx| {
+                                this.modal = None;
+                                window.focus(&this.focus, cx);
+                                cx.notify()
+                            },
+                        )))
+                        .child(
+                            pill_button("modal-ok", None, confirm, true, theme)
+                                .when(danger, |el| el.bg(theme.danger))
+                                .on_click(cx.listener(|this, _, window, cx| this.confirm_modal(window, cx))),
+                        ),
+                ),
+        )
     }
 
     pub fn on_modal_event(
@@ -827,65 +714,4 @@ impl Aurora {
         }
         cx.notify();
     }
-}
-
-pub(super) fn menu_heading(label: &str, theme: &Theme) -> impl IntoElement {
-    div()
-        .px(px(10.0))
-        .py(px(6.0))
-        .text_size(px(11.0))
-        .font_weight(FontWeight::SEMIBOLD)
-        .text_color(theme.text_faint)
-        .child(label.to_uppercase())
-}
-
-pub(super) fn menu_item(
-    id: impl Into<gpui::ElementId>,
-    ic: Option<Icon>,
-    label: impl Into<SharedString>,
-    active: bool,
-    theme: &Theme,
-) -> gpui::Stateful<gpui::Div> {
-    let hover = theme.glass_active;
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .h(px(32.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .cursor_pointer()
-        .text_size(px(13.0))
-        .hover(move |s| s.bg(hover))
-        .when_some(ic, |el, ic| el.child(icon(ic, 15.0, if active { theme.accent } else { theme.text_muted })))
-        .child(
-            div()
-                .truncate()
-                .when(active, |el| el.text_color(theme.accent).font_weight(FontWeight::SEMIBOLD))
-                .child(label.into()),
-        )
-        .when(active, |el| el.child(div().flex_1()).child(icon(Icon::Check, 14.0, theme.accent)))
-}
-
-fn danger_item(id: &'static str, label: &'static str, theme: &Theme) -> gpui::Stateful<gpui::Div> {
-    let hover = gpui::hsla(0.0, 0.7, 0.5, 0.18);
-    div()
-        .id(id)
-        .flex()
-        .items_center()
-        .gap(px(10.0))
-        .h(px(32.0))
-        .px(px(10.0))
-        .rounded(px(8.0))
-        .cursor_pointer()
-        .text_size(px(13.0))
-        .text_color(theme.danger)
-        .hover(move |s| s.bg(hover))
-        .child(icon(Icon::Trash, 15.0, theme.danger))
-        .child(label)
-}
-
-fn separator(theme: &Theme) -> impl IntoElement {
-    div().h(px(1.0)).mx(px(8.0)).my(px(4.0)).bg(theme.border)
 }

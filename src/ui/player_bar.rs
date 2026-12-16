@@ -2,13 +2,12 @@
 
 use gpui::{Context, FontWeight, MouseButton, MouseDownEvent, Window, div, prelude::*, px};
 
+use super::metrics::BAR_H;
 use super::theme::Theme;
-use super::widgets::{TipExt, cover, format_ms, glow, hslider, icon, icon_button, soft_shadow};
+use super::widgets::{TipExt, cover, fav_button, format_ms, glow, hslider, icon, icon_button, soft_shadow};
 use super::*;
 use crate::assets::Icon;
 use crate::queue::Repeat;
-
-pub const BAR_H: f32 = 92.0;
 
 impl Aurora {
     pub fn render_player_bar(
@@ -81,19 +80,10 @@ impl Aurora {
                     }),
             )
             .when_some(idx, |el, i| {
-                el.child(
-                    icon_button(
-                        "bar-fav",
-                        if fav { Icon::HeartFill } else { Icon::Heart },
-                        16.0,
-                        if fav { theme.accent } else { theme.text_muted },
-                        theme,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        this.toggle_favorite(i);
-                        cx.notify()
-                    })),
-                )
+                el.child(fav_button("bar-fav", fav, 16.0, theme).on_click(cx.listener(move |this, _, _, cx| {
+                    this.toggle_favorite(i);
+                    cx.notify()
+                })))
             });
 
         // ── centro: controles + progresso
@@ -136,7 +126,7 @@ impl Aurora {
                     .shadow(glow(theme.accent_alpha(if playing { 0.55 } else { 0.25 }), 22.0, 1.0))
                     .hover(|s| s.bg(gpui::hsla(0.0, 0.0, 0.92, 1.0)))
                     .active(|s| s.bg(gpui::hsla(0.0, 0.0, 0.85, 1.0)))
-                    .child(icon(if playing { Icon::Pause } else { Icon::Play }, 20.0, gpui::hsla(0.0, 0.0, 0.06, 1.0)))
+                    .child(icon(if playing { Icon::Pause } else { Icon::Play }, 20.0, theme.on_accent))
                     .on_click(cx.listener(|this, _, _, cx| this.toggle_play(cx))),
             )
             .child(
@@ -228,12 +218,18 @@ impl Aurora {
                 ),
             )
             .child(
-                icon_button("btn-cast", Icon::Cast, 16.0, on(self.is_casting() || self.popover == Some(Popover::Cast)), theme)
-                    .tip("Transmitir")
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.open_cast_menu();
-                        cx.notify()
-                    })),
+                icon_button(
+                    "btn-cast",
+                    Icon::Cast,
+                    16.0,
+                    on(self.is_casting() || self.popover == Some(Popover::Cast)),
+                    theme,
+                )
+                .tip("Transmitir")
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.open_cast_menu();
+                    cx.notify()
+                })),
             )
             .child(
                 icon_button(
@@ -291,14 +287,7 @@ impl Aurora {
                         this.toggle_mute();
                         cx.notify()
                     }))
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_output_menu(cx);
-                            cx.stop_propagation();
-                            cx.notify()
-                        }),
-                    ),
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_output_menu_click)),
             )
             .child(
                 div()
@@ -317,14 +306,7 @@ impl Aurora {
                             cx.notify()
                         }),
                     )
-                    .on_mouse_down(
-                        MouseButton::Right,
-                        cx.listener(|this, _, _, cx| {
-                            this.open_output_menu(cx);
-                            cx.stop_propagation();
-                            cx.notify()
-                        }),
-                    )
+                    .on_mouse_down(MouseButton::Right, cx.listener(Self::on_output_menu_click))
                     .on_scroll(cx.listener(move |this, ev: &gpui::ScrollEvent, _, cx| {
                         if fixed_volume {
                             return;
@@ -354,6 +336,13 @@ impl Aurora {
                 .child(center)
                 .child(right),
         )
+    }
+
+    /// Clique direito no volume: menu de saída de áudio.
+    fn on_output_menu_click(&mut self, _: &MouseDownEvent, _: &mut Window, cx: &mut Context<Self>) {
+        self.open_output_menu(cx);
+        cx.stop_propagation();
+        cx.notify()
     }
 
     pub fn toggle_popover(&mut self, p: Popover) {

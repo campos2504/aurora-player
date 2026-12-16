@@ -8,7 +8,7 @@ use gpui::{
 };
 
 use super::theme::Theme;
-use super::widgets::{cover, glow, icon, pill_button};
+use super::widgets::{chip, cover, empty_state, fav_button, glow, icon, page_subtitle, pill_button};
 use super::*;
 use crate::assets::Icon;
 
@@ -17,19 +17,10 @@ const LYRIC_H: f32 = 44.0;
 impl Aurora {
     pub fn render_now_playing(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
         let Some(track) = self.current_track().cloned() else {
-            return div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(10.0))
-                .pb(px(60.0))
+            return empty_state(10.0)
                 .child(icon(Icon::Sparkles, 40.0, theme.accent))
                 .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child("Nada tocando"))
-                .child(
-                    div().text_size(px(13.0)).text_color(theme.text_muted).child("Escolha uma música na biblioteca."),
-                )
+                .child(page_subtitle("Escolha uma música na biblioteca.", theme))
                 .child(
                     div().mt(px(8.0)).child(
                         pill_button("np-library", Some(Icon::Music), "Abrir biblioteca", true, theme)
@@ -90,19 +81,10 @@ impl Aurora {
                                 track.display_album()
                             ))),
                     )
-                    .child(
-                        super::widgets::icon_button(
-                            "np-fav",
-                            if fav { Icon::HeartFill } else { Icon::Heart },
-                            20.0,
-                            if fav { theme.accent } else { theme.text_muted },
-                            theme,
-                        )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.toggle_favorite(idx);
-                            cx.notify()
-                        })),
-                    ),
+                    .child(fav_button("np-fav", fav, 20.0, theme).on_click(cx.listener(move |this, _, _, cx| {
+                        this.toggle_favorite(idx);
+                        cx.notify()
+                    }))),
             )
             .child(div().w_full().child(self.render_stars("np-stars", vec![idx], 16.0, theme, cx)))
             .child(
@@ -265,17 +247,4 @@ impl Aurora {
             }),
         )
     }
-}
-
-fn chip(label: impl Into<gpui::SharedString>, theme: &Theme) -> impl IntoElement {
-    div()
-        .px(px(10.0))
-        .py(px(3.0))
-        .rounded_full()
-        .bg(theme.glass_strong)
-        .border_1()
-        .border_color(theme.border)
-        .text_size(px(11.0))
-        .text_color(theme.text_muted)
-        .child(label.into())
 }

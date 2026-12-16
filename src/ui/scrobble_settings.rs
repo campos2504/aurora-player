@@ -6,9 +6,8 @@ use std::time::Instant;
 use gpui::{AnyElement, Context, Entity, Focusable, FontWeight, MouseButton, Subscription, div, prelude::*, px};
 
 use super::input::{InputStyle, TextInput, TextInputEvent};
-use super::pages::switch;
 use super::theme::Theme;
-use super::widgets::{icon, pill_button, plural};
+use super::widgets::{field_surface, hint, icon, pill_button, plural, titled_card, toggle_row};
 use super::*;
 use crate::assets::Icon;
 use crate::online::now_secs;
@@ -487,20 +486,12 @@ impl Aurora {
         };
         input.update(cx, |i, _| i.set_style(style));
         let focus_target = input.clone();
-        div()
+        field_surface(theme)
             .id(placeholder)
-            .flex()
             .flex_1()
             .min_w_0()
-            .items_center()
             .h(px(36.0))
-            .px(px(12.0))
-            .rounded(px(10.0))
-            .bg(theme.glass_strong)
-            .border_1()
-            .border_color(theme.border)
             .cursor_text()
-            .text_size(px(13.0))
             .on_mouse_down(MouseButton::Left, move |_, window, cx| {
                 window.focus(&focus_target.focus_handle(cx), cx);
                 cx.stop_propagation();
@@ -510,7 +501,7 @@ impl Aurora {
     }
 
     pub(super) fn render_scrobble_card(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let muted = |text: String| div().text_size(px(12.0)).text_color(theme.text_muted).child(text);
+        let muted = |text: String| hint(text, theme);
         let heading = |name: &'static str| {
             div()
                 .flex()
@@ -538,23 +529,8 @@ impl Aurora {
         if !self.scrobble.loaded {
             lb = lb.child(muted("Carregando…".into()));
         } else if self.scrobble.lb_token.is_some() {
-            lb = lb.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(div().flex_1().min_w_0().child(muted(status(
-                        &self.scrobble,
-                        Service::ListenBrainz,
-                        &self.st.scrobble.listenbrainz_user,
-                    ))))
-                    .child(pill_button("lb-disconnect", None, "Desconectar", false, theme).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.listenbrainz_disconnect(cx);
-                            cx.notify()
-                        },
-                    ))),
-            );
+            let text = status(&self.scrobble, Service::ListenBrainz, &self.st.scrobble.listenbrainz_user);
+            lb = lb.child(connected_row(text, "lb-disconnect", Self::listenbrainz_disconnect, theme, cx));
         } else {
             let field = self.scrobble_input(
                 |s| &mut s.lb_input,
@@ -606,23 +582,8 @@ impl Aurora {
         if !self.scrobble.loaded {
             lfm = lfm.child(muted("Carregando…".into()));
         } else if self.scrobble.lfm_session.is_some() {
-            lfm = lfm.child(
-                div()
-                    .flex()
-                    .items_center()
-                    .gap(px(12.0))
-                    .child(div().flex_1().min_w_0().child(muted(status(
-                        &self.scrobble,
-                        Service::LastFm,
-                        &self.st.scrobble.lastfm_user,
-                    ))))
-                    .child(pill_button("lfm-disconnect", None, "Desconectar", false, theme).on_click(cx.listener(
-                        |this, _, _, cx| {
-                            this.lastfm_disconnect(cx);
-                            cx.notify()
-                        },
-                    ))),
-            );
+            let text = status(&self.scrobble, Service::LastFm, &self.st.scrobble.lastfm_user);
+            lfm = lfm.child(connected_row(text, "lfm-disconnect", Self::lastfm_disconnect, theme, cx));
         } else if key.is_some() && self.scrobble.lfm_token.is_some() {
             lfm = lfm
                 .child(muted(
@@ -696,42 +657,23 @@ impl Aurora {
             format!("{} na fila", plural(pending, "scrobble pendente", "scrobbles pendentes"))
         };
 
-        div()
-            .flex()
-            .flex_col()
+        titled_card("Scrobbling", theme)
             .gap(px(16.0))
-            .p(px(20.0))
-            .rounded(px(18.0))
-            .bg(theme.glass)
-            .border_1()
-            .border_color(theme.border)
-            .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child("Scrobbling"))
             .child(muted(
                 "Registra o que você ouve: conta depois de metade da faixa ou 4 minutos (faixas com mais de 30 s)."
                     .into(),
             ))
             .child(lb)
             .child(lfm)
-            .child(
-                div()
-                    .id("set-now-playing")
-                    .flex()
-                    .items_center()
-                    .gap(px(16.0))
-                    .cursor_pointer()
-                    .on_click(cx.listener(|this, _, _, cx| {
-                        this.st.scrobble.now_playing = !this.st.scrobble.now_playing;
-                        this.mark_dirty();
-                        cx.notify()
-                    }))
-                    .child(
-                        div()
-                            .flex_1()
-                            .child(div().text_size(px(13.0)).child("Enviar “tocando agora”"))
-                            .child(muted("Mostra no seu perfil a faixa que está tocando.".into())),
-                    )
-                    .child(switch(self.st.scrobble.now_playing, theme)),
-            )
+            .child(toggle_row(
+                "set-now-playing",
+                "Enviar “tocando agora”",
+                "Mostra no seu perfil a faixa que está tocando.",
+                self.st.scrobble.now_playing,
+                theme,
+                cx,
+                |a| a.st.scrobble.now_playing = !a.st.scrobble.now_playing,
+            ))
             .child(
                 div()
                     .flex()
@@ -747,4 +689,20 @@ impl Aurora {
             )
             .into_any_element()
     }
+}
+
+/// Conta conectada: estado à esquerda e o botão "Desconectar" à direita.
+fn connected_row(
+    status: String,
+    id: &'static str,
+    disconnect: fn(&mut Aurora, &mut Context<Aurora>),
+    theme: &Theme,
+    cx: &mut Context<Aurora>,
+) -> impl IntoElement {
+    div().flex().items_center().gap(px(12.0)).child(div().flex_1().min_w_0().child(hint(status, theme))).child(
+        pill_button(id, None, "Desconectar", false, theme).on_click(cx.listener(move |this, _, _, cx| {
+            disconnect(this, cx);
+            cx.notify()
+        })),
+    )
 }

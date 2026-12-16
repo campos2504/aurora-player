@@ -7,14 +7,15 @@ use gpui::{
     StyleRefinement, Window, div, prelude::*, px, uniform_list,
 };
 
+use super::metrics::{PAD, ROW_COVER, ROW_H, SIDEBAR_W};
 use super::theme::Theme;
-use super::view::SIDEBAR_W;
-use super::widgets::{TipExt, cover, format_long, format_ms, icon, icon_button, pill_button, plural};
+use super::widgets::{
+    TipExt, cover, empty_state, format_long, format_ms, icon, icon_button, mini_bars, page_kicker, page_subtitle,
+    page_title, pill_button, plural, segmented, setting_row, titled_card, toggle_row,
+};
 use super::*;
 use crate::assets::Icon;
 
-const ROW_H: f32 = 56.0;
-pub(super) const PAD: f32 = 28.0;
 const STARS_W: f32 = 84.0;
 
 struct Hero {
@@ -210,22 +211,9 @@ impl Aurora {
                     .flex()
                     .flex_col()
                     .min_w_0()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.accent)
-                            .child(hero.kicker.to_uppercase()),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(if hero.cover.is_some() { 34.0 } else { 40.0 }))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .line_height(px(46.0))
-                            .truncate()
-                            .child(hero.title.clone()),
-                    )
-                    .child(div().text_size(px(13.0)).text_color(theme.text_muted).child(hero.subtitle.clone()))
+                    .child(page_kicker(&hero.kicker, theme))
+                    .child(page_title(hero.title.clone(), if hero.cover.is_some() { 34.0 } else { 40.0 }).truncate())
+                    .child(page_subtitle(hero.subtitle.clone(), theme))
                     .child(actions),
             );
 
@@ -280,14 +268,7 @@ impl Aurora {
                 _ => ("Nada por aqui", ""),
             }
         };
-        div()
-            .size_full()
-            .flex()
-            .flex_col()
-            .items_center()
-            .justify_center()
-            .gap(px(10.0))
-            .pb(px(60.0))
+        empty_state(10.0)
             .child(
                 div()
                     .size(px(72.0))
@@ -301,7 +282,7 @@ impl Aurora {
                     .child(icon(Icon::Music, 30.0, theme.accent)),
             )
             .child(div().text_size(px(18.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-            .child(div().text_size(px(13.0)).text_color(theme.text_muted).child(hint))
+            .child(page_subtitle(hint, theme))
             .when(self.library.tracks.is_empty() && self.scan.is_none() && !self.library_loading, |el| {
                 el.child(
                     div().mt(px(8.0)).child(
@@ -400,7 +381,7 @@ impl Aurora {
             && (row == 0
                 || self.rows.get(row - 1).is_some_and(|&p| self.library.tracks[p].disc_no.unwrap_or(1) != disc));
         let number: AnyElement = if playing_this {
-            self.mini_bars(&theme, is_playing).into_any_element()
+            mini_bars(&self.spectrum.bars, &theme, is_playing).into_any_element()
         } else {
             let n = if album_page { t.track_no.map_or(row + 1, |n| n as usize) } else { row + 1 };
             let label = if multi_disc { format!("{disc}-{n:02}") } else { n.to_string() };
@@ -472,7 +453,7 @@ impl Aurora {
                 }))
             })
             .child(div().w(px(28.0)).flex().items_center().text_size(px(12.0)).child(number))
-            .child(cover(t.cover.as_ref(), 40.0, 8.0, &theme))
+            .child(cover(t.cover.as_ref(), ROW_COVER, 8.0, &theme))
             .child(
                 div()
                     .flex_basis(px(0.0))
@@ -588,16 +569,6 @@ impl Aurora {
         DraggedTracks { source, rows, tracks, label: label.into(), accent: self.accent }
     }
 
-    /// Pequenas barras animadas indicando a faixa que está tocando.
-    pub fn mini_bars(&self, theme: &Theme, playing: bool) -> impl IntoElement {
-        let bars = &self.spectrum.bars;
-        let picks = [6usize, 14, 24, 36];
-        div().flex().items_end().gap(px(2.0)).h(px(14.0)).children(picks.iter().map(|&b| {
-            let v = if playing { bars.get(b).copied().unwrap_or(0.0) } else { 0.15 };
-            div().w(px(3.0)).h(px((3.0 + v * 11.0).min(14.0))).rounded_full().bg(theme.accent)
-        }))
-    }
-
     // ───────────────────────────── grades ─────────────────────────────
 
     fn render_grid(&mut self, theme: &Theme, window: &mut Window, cx: &mut Context<Self>) -> AnyElement {
@@ -617,15 +588,9 @@ impl Aurora {
             .px(px(PAD))
             .pt(px(4.0))
             .pb(px(18.0))
-            .child(
-                div()
-                    .text_size(px(12.0))
-                    .font_weight(FontWeight::SEMIBOLD)
-                    .text_color(theme.accent)
-                    .child(kicker.to_uppercase()),
-            )
-            .child(div().text_size(px(40.0)).font_weight(FontWeight::EXTRA_BOLD).line_height(px(46.0)).child(title))
-            .child(div().text_size(px(13.0)).text_color(theme.text_muted).child(count));
+            .child(page_kicker(kicker, theme))
+            .child(page_title(title, 40.0))
+            .child(page_subtitle(count, theme));
 
         let body: AnyElement = if self.grid.is_empty() {
             self.render_empty(theme, cx)
@@ -752,28 +717,10 @@ impl Aurora {
             .px(px(PAD))
             .pt(px(4.0))
             .pb(px(18.0))
-            .child(
-                div()
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.accent)
-                            .child("REPRODUÇÃO"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(40.0))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .line_height(px(46.0))
-                            .child("Fila"),
-                    )
-                    .child(div().text_size(px(13.0)).text_color(theme.text_muted).child(format!(
-                        "{} · {}",
-                        plural(self.queue.items.len(), "faixa", "faixas"),
-                        format_long(total)
-                    ))),
-            )
+            .child(div().child(page_kicker("Reprodução", theme)).child(page_title("Fila", 40.0)).child(page_subtitle(
+                format!("{} · {}", plural(self.queue.items.len(), "faixa", "faixas"), format_long(total)),
+                theme,
+            )))
             .child(
                 div()
                     .flex()
@@ -798,22 +745,10 @@ impl Aurora {
             );
 
         let body: AnyElement = if self.queue.items.is_empty() {
-            div()
-                .size_full()
-                .flex()
-                .flex_col()
-                .items_center()
-                .justify_center()
-                .gap(px(8.0))
-                .pb(px(60.0))
+            empty_state(8.0)
                 .child(icon(Icon::Queue, 36.0, theme.text_faint))
                 .child(div().text_size(px(16.0)).font_weight(FontWeight::SEMIBOLD).child("A fila está vazia"))
-                .child(
-                    div()
-                        .text_size(px(13.0))
-                        .text_color(theme.text_muted)
-                        .child("Dê dois cliques numa música para começar."),
-                )
+                .child(page_subtitle("Dê dois cliques numa música para começar.", theme))
                 .into_any_element()
         } else {
             uniform_list(
@@ -892,11 +827,11 @@ impl Aurora {
                 }
             }))
             .child(div().w(px(28.0)).text_size(px(12.0)).text_color(theme.text_faint).child(if current {
-                self.mini_bars(&theme, self.is_playing()).into_any_element()
+                mini_bars(&self.spectrum.bars, &theme, self.is_playing()).into_any_element()
             } else {
                 (row + 1).to_string().into_any_element()
             }))
-            .child(cover(t.cover.as_ref(), 40.0, 8.0, &theme))
+            .child(cover(t.cover.as_ref(), ROW_COVER, 8.0, &theme))
             .child(
                 div()
                     .flex_1()
@@ -964,20 +899,7 @@ impl Aurora {
     // ───────────────────────────── ajustes ─────────────────────────────
 
     fn render_settings(&mut self, theme: &Theme, cx: &mut Context<Self>) -> AnyElement {
-        let card = |title: &'static str| {
-            div()
-                .flex()
-                .flex_col()
-                .gap(px(12.0))
-                .p(px(20.0))
-                .rounded(px(18.0))
-                .bg(theme.glass)
-                .border_1()
-                .border_color(theme.border)
-                .child(div().text_size(px(15.0)).font_weight(FontWeight::SEMIBOLD).child(title))
-        };
-
-        let mut folders = card("Pastas da biblioteca");
+        let mut folders = titled_card("Pastas da biblioteca", theme);
         for (i, f) in self.st.folders.iter().enumerate() {
             folders = folders.child(
                 div()
@@ -998,8 +920,7 @@ impl Aurora {
             );
         }
         if self.st.folders.is_empty() {
-            folders = folders
-                .child(div().text_size(px(13.0)).text_color(theme.text_muted).child("Nenhuma pasta adicionada."));
+            folders = folders.child(page_subtitle("Nenhuma pasta adicionada.", theme));
         }
         folders = folders.child(
             div()
@@ -1015,32 +936,6 @@ impl Aurora {
                 ),
         );
         folders = folders.child(self.render_watch_toggle(theme, cx));
-
-        let toggle_row = |id: &'static str,
-                          label: &'static str,
-                          hint: &'static str,
-                          on: bool,
-                          cx: &mut Context<Self>,
-                          f: fn(&mut Aurora)| {
-            div()
-                .id(id)
-                .flex()
-                .items_center()
-                .gap(px(16.0))
-                .cursor_pointer()
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    f(this);
-                    this.mark_dirty();
-                    cx.notify()
-                }))
-                .child(
-                    div()
-                        .flex_1()
-                        .child(div().text_size(px(13.0)).child(label))
-                        .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(hint)),
-                )
-                .child(switch(on, theme))
-        };
 
         let cf_options: [(f32, &str); 6] =
             [(0.0, "Desligado"), (2.0, "2 s"), (4.0, "4 s"), (6.0, "6 s"), (8.0, "8 s"), (12.0, "12 s")];
@@ -1085,13 +980,14 @@ impl Aurora {
             None => format!("{measured} de {total} faixas medidas."),
         };
 
-        let playback = card("Reprodução")
+        let playback = titled_card("Reprodução", theme)
             .child(crossfade)
             .child(toggle_row(
                 "set-cf-album",
                 "Sem crossfade dentro do mesmo álbum",
                 "Álbuns ao vivo e contínuos tocam emendados, como foram gravados.",
                 self.st.crossfade_skip_album,
+                theme,
                 cx,
                 |a| a.st.crossfade_skip_album = !a.st.crossfade_skip_album,
             ))
@@ -1111,6 +1007,7 @@ impl Aurora {
                 "Cores dinâmicas",
                 "A interface adota a cor da capa que está tocando.",
                 self.st.dynamic_accent,
+                theme,
                 cx,
                 |a| {
                     a.st.dynamic_accent = !a.st.dynamic_accent;
@@ -1126,6 +1023,7 @@ impl Aurora {
                 "Equalizador",
                 "10 bandas com presets e pré-amplificação (⌘/Ctrl+E).",
                 self.st.eq_enabled,
+                theme,
                 cx,
                 |a| {
                     let on = !a.st.eq_enabled;
@@ -1146,7 +1044,7 @@ impl Aurora {
                 .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(label))
         };
         let total_plays: u32 = self.st.play_counts.values().sum();
-        let stats = card("Estatísticas").child(
+        let stats = titled_card("Estatísticas", theme).child(
             div()
                 .flex()
                 .gap(px(10.0))
@@ -1176,7 +1074,7 @@ impl Aurora {
             ("Delete".to_string(), "Remover a seleção da playlist ou da fila"),
             ("Esc".to_string(), "Voltar / fechar"),
         ];
-        let mut keys = card("Atalhos de teclado");
+        let mut keys = titled_card("Atalhos de teclado", theme);
         for (k, v) in shortcuts {
             keys = keys.child(
                 div()
@@ -1208,24 +1106,7 @@ impl Aurora {
             .flex()
             .flex_col()
             .gap(px(16.0))
-            .child(
-                div()
-                    .pt(px(4.0))
-                    .child(
-                        div()
-                            .text_size(px(12.0))
-                            .font_weight(FontWeight::SEMIBOLD)
-                            .text_color(theme.accent)
-                            .child("AURORA"),
-                    )
-                    .child(
-                        div()
-                            .text_size(px(40.0))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .line_height(px(46.0))
-                            .child("Ajustes"),
-                    ),
-            )
+            .child(div().pt(px(4.0)).child(page_kicker("Aurora", theme)).child(page_title("Ajustes", 40.0)))
             .child(folders)
             .child(playback)
             .child(self.render_output_card(theme, cx))
@@ -1239,62 +1120,6 @@ impl Aurora {
             )))
             .into_any_element()
     }
-}
-
-fn setting_row(label: &'static str, hint: &'static str, theme: &Theme) -> gpui::Div {
-    div().flex().flex_col().gap(px(8.0)).child(
-        div()
-            .child(div().text_size(px(13.0)).child(label))
-            .child(div().text_size(px(12.0)).text_color(theme.text_muted).child(hint)),
-    )
-}
-
-/// Botões lado a lado com uma opção ativa.
-fn segmented(
-    id: &'static str,
-    options: Vec<(&'static str, bool)>,
-    theme: &Theme,
-    cx: &mut Context<Aurora>,
-    on_select: impl Fn(&mut Aurora, usize) + Clone + 'static,
-) -> impl IntoElement {
-    let mut row = div().flex().flex_wrap().gap(px(4.0)).p(px(3.0)).rounded(px(10.0)).bg(theme.glass_strong);
-    for (i, (label, active)) in options.into_iter().enumerate() {
-        let on_select = on_select.clone();
-        let hover = theme.glass_active;
-        row = row.child(
-            div()
-                .id((id, i))
-                .px(px(12.0))
-                .py(px(5.0))
-                .rounded(px(8.0))
-                .cursor_pointer()
-                .text_size(px(12.0))
-                .when(active, |el| {
-                    el.bg(theme.accent).text_color(gpui::hsla(0.0, 0.0, 0.06, 1.0)).font_weight(FontWeight::SEMIBOLD)
-                })
-                .when(!active, |el| el.text_color(theme.text_muted).hover(move |s| s.bg(hover)))
-                .child(label)
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    on_select(this, i);
-                    this.mark_dirty();
-                    cx.notify()
-                })),
-        );
-    }
-    row
-}
-
-pub fn switch(on: bool, theme: &Theme) -> impl IntoElement {
-    div()
-        .flex_none()
-        .w(px(40.0))
-        .h(px(24.0))
-        .rounded_full()
-        .p(px(3.0))
-        .flex()
-        .when(on, |el| el.justify_end().bg(theme.accent))
-        .when(!on, |el| el.bg(theme.glass_active))
-        .child(div().size(px(18.0)).rounded_full().bg(gpui::white()).shadow(super::widgets::soft_shadow()))
 }
 
 /// Barrinha de destaque à esquerda das linhas selecionadas.

@@ -4,9 +4,9 @@ use std::ops::Range;
 
 use gpui::{AnyElement, Context, FontWeight, div, prelude::*, px, uniform_list};
 
-use super::pages::PAD;
+use super::metrics::{PAD, ROW_COVER};
 use super::theme::Theme;
-use super::widgets::{TipExt, cover, icon, icon_button, pill_button, plural};
+use super::widgets::{TipExt, cover, icon, icon_button, page_subtitle, page_title, pill_button, plural};
 use super::*;
 use crate::assets::Icon;
 use crate::folders;
@@ -95,15 +95,8 @@ impl Aurora {
                     .flex_col()
                     .min_w_0()
                     .child(crumbs)
-                    .child(
-                        div()
-                            .text_size(px(34.0))
-                            .font_weight(FontWeight::EXTRA_BOLD)
-                            .line_height(px(46.0))
-                            .truncate()
-                            .child(folder.name.clone()),
-                    )
-                    .child(div().text_size(px(13.0)).text_color(theme.text_muted).child(subtitle))
+                    .child(page_title(folder.name.clone(), 34.0).truncate())
+                    .child(page_subtitle(subtitle, theme))
                     .child(actions),
             );
 
@@ -129,9 +122,9 @@ impl Aurora {
                     .hover(move |s| s.bg(hover))
                     .on_click(cx.listener(move |this, _, _, cx| this.navigate(Page::Folder(c), cx)))
                     .child(match &child.cover {
-                        Some(p) => cover(Some(p), 40.0, 8.0, theme),
+                        Some(p) => cover(Some(p), ROW_COVER, 8.0, theme),
                         None => div()
-                            .size(px(40.0))
+                            .size(px(ROW_COVER))
                             .flex_none()
                             .rounded(px(8.0))
                             .flex()

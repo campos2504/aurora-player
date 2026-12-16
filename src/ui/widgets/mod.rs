@@ -1,4 +1,12 @@
-//! Peças visuais reutilizáveis: ícones, botões, capas, sliders.
+//! Peças visuais reutilizáveis: ícones, botões, capas, sliders, menus, cards e controles.
+
+mod controls;
+mod layout;
+mod menus;
+
+pub use controls::*;
+pub use layout::*;
+pub use menus::*;
 
 use std::cell::Cell;
 use std::path::PathBuf;
@@ -43,7 +51,7 @@ pub fn pill_button(
     theme: &Theme,
 ) -> Stateful<Div> {
     let (bg, fg, hover) = if primary {
-        (theme.accent, gpui::hsla(0.0, 0.0, 0.06, 1.0), Hsla { l: (theme.accent.l + 0.06).min(0.9), ..theme.accent })
+        (theme.accent, theme.on_accent, Hsla { l: (theme.accent.l + 0.06).min(0.9), ..theme.accent })
     } else {
         (theme.glass_strong, theme.text, theme.glass_active)
     };
