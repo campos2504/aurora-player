@@ -241,7 +241,7 @@ impl Aurora {
             .when(time.is_some(), |el| {
                 el.cursor_pointer().on_click(cx.listener(move |this, _, _, cx| {
                     if let Some(ms) = time {
-                        this.engine.seek(std::time::Duration::from_millis(ms));
+                        this.seek_to(std::time::Duration::from_millis(ms));
                     }
                     cx.notify()
                 }))

@@ -905,6 +905,15 @@ impl Aurora {
         }
     }
 
+    /// Busca uma posição absoluta (teclas de mídia, clique na letra), no aparelho se transmitindo.
+    pub fn seek_to(&mut self, pos: Duration) {
+        if self.cast_seek_to(pos) {
+            return;
+        }
+        self.engine.seek(pos);
+        self.sync_media_playback();
+    }
+
     pub fn seek_by(&mut self, secs: f64) {
         if self.cast_seek_by(secs) {
             return;
@@ -1650,10 +1659,7 @@ impl Aurora {
                 MediaCommand::Previous => self.previous(cx),
                 MediaCommand::Stop => self.stop(cx),
                 MediaCommand::SeekBy(s) => self.seek_by(s),
-                MediaCommand::SetPosition(p) => {
-                    self.engine.seek(p);
-                    self.sync_media_playback();
-                }
+                MediaCommand::SetPosition(p) => self.seek_to(p),
                 MediaCommand::SetVolume(v) => self.set_volume(v as f32),
             }
         }

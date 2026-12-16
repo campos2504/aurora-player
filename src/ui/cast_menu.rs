@@ -207,6 +207,21 @@ impl Aurora {
         true
     }
 
+    pub(super) fn cast_seek_to(&mut self, pos: Duration) -> bool {
+        if self.cast.session.is_none() {
+            return false;
+        }
+        let max = match self.cast_duration_ms() {
+            0 => f64::MAX,
+            d => (d as f64 / 1000.0 - 0.5).max(0.0),
+        };
+        if let Some(session) = &mut self.cast.session {
+            session.send(Command::Seek(pos.as_secs_f64().min(max)));
+        }
+        self.cast_sync_media();
+        true
+    }
+
     pub(super) fn cast_set_volume(&mut self, v: f32) -> bool {
         let Some(session) = &mut self.cast.session else { return false };
         session.send(Command::SetVolume(v.clamp(0.0, 1.0)));
