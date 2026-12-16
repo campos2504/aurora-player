@@ -3,14 +3,13 @@
 use std::time::{Duration, Instant};
 
 use gpui::{
-    AnyElement, Context, FontWeight, KeyDownEvent, MouseButton, MouseDownEvent, SharedString, Window, anchored,
+    AnyElement, Context, Entity, Focusable, FontWeight, MouseButton, MouseDownEvent, SharedString, Window, anchored,
     deferred, div, point, prelude::*, px,
 };
 
-use super::input;
+use super::input::{InputStyle, TextInputEvent};
 use super::player_bar::BAR_H;
 use super::theme::Theme;
-use super::view::caret;
 use super::widgets::{bounds_probe, glow, icon, pill_button, soft_shadow};
 use super::*;
 use crate::assets::Icon;
@@ -604,14 +603,12 @@ impl Aurora {
             ),
         };
         let needs_input = !danger;
-        let focused = modal.input.focus.is_focused(window);
-        let text = modal.input.text.clone();
-        let placeholder = modal.input.placeholder.clone();
+        let input = modal.input.clone();
+        input.update(cx, |input, _| input.set_style(InputStyle::from_theme(theme)));
+        let focused = input.focus_handle(cx).is_focused(window);
 
         let field = div()
             .id("modal-input")
-            .key_context(input::CONTEXT)
-            .track_focus(&modal.input.focus)
             .flex()
             .items_center()
             .h(px(42.0))
@@ -621,66 +618,17 @@ impl Aurora {
             .border_1()
             .border_color(if focused { theme.accent_alpha(0.7) } else { theme.border })
             .cursor_text()
-            .on_click(cx.listener(|this, _, window, cx| {
-                if let Some(m) = &this.modal {
-                    window.focus(&m.input.focus, cx);
-                }
-            }))
-            .on_key_down(cx.listener(|this, ev: &KeyDownEvent, _, cx| {
-                let ks = &ev.keystroke;
-                if ks.modifiers.control || ks.modifiers.platform {
-                    return;
-                }
-                if let (Some(ch), Some(m)) = (&ks.key_char, &mut this.modal)
-                    && m.input.insert(ch)
-                {
-                    cx.stop_propagation();
-                    cx.notify();
-                }
-            }))
-            .on_action(cx.listener(|this, _: &input::Backspace, _, cx| {
-                if let Some(m) = &mut this.modal {
-                    m.input.backspace();
-                }
-                cx.notify()
-            }))
-            .on_action(cx.listener(|this, _: &input::DeleteWord, _, cx| {
-                if let Some(m) = &mut this.modal {
-                    m.input.delete_word();
-                }
-                cx.notify()
-            }))
-            .on_action(cx.listener(|this, _: &input::Clear, _, cx| {
-                if let Some(m) = &mut this.modal {
-                    m.input.text.clear();
-                }
-                cx.notify()
-            }))
-            .on_action(cx.listener(|this, _: &input::Space, _, cx| {
-                if let Some(m) = &mut this.modal {
-                    m.input.insert(" ");
-                }
-                cx.notify()
-            }))
-            .on_action(cx.listener(|this, _: &input::Paste, _, cx| {
-                if let (Some(text), Some(m)) = (cx.read_from_clipboard().and_then(|c| c.text()), &mut this.modal) {
-                    m.input.insert(&text.replace('\n', " "));
-                }
-                cx.notify()
-            }))
-            .on_action(cx.listener(|_, _: &input::Swallow, _, _| {}))
-            .on_action(cx.listener(|this, _: &input::Cancel, window, cx| {
-                this.modal = None;
-                window.focus(&this.focus, cx);
-                cx.notify()
-            }))
-            .on_action(cx.listener(|this, _: &input::Confirm, window, cx| this.confirm_modal(window, cx)))
             .text_size(px(14.0))
-            .when(text.is_empty(), |el| {
-                el.when(focused, |el| el.child(caret(theme)))
-                    .child(div().text_color(theme.text_faint).child(placeholder))
-            })
-            .when(!text.is_empty(), |el| el.child(text).when(focused, |el| el.child(caret(theme))));
+            .on_mouse_down(
+                MouseButton::Left,
+                cx.listener(|this, _, window, cx| {
+                    if let Some(m) = &this.modal {
+                        window.focus(&m.input.focus_handle(cx), cx);
+                    }
+                    cx.stop_propagation();
+                }),
+            )
+            .child(input);
 
         div()
             .absolute()
@@ -737,13 +685,32 @@ impl Aurora {
             .into_any_element()
     }
 
+    pub fn on_modal_event(
+        &mut self,
+        _: &Entity<TextInput>,
+        event: &TextInputEvent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        match event {
+            TextInputEvent::Changed => {}
+            TextInputEvent::Confirm => self.confirm_modal(window, cx),
+            TextInputEvent::Cancel => {
+                self.modal = None;
+                window.focus(&self.focus, cx);
+                cx.notify()
+            }
+        }
+    }
+
     fn confirm_modal(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let Some(modal) = self.modal.take() else { return };
         window.focus(&self.focus, cx);
+        let text = modal.input.read(cx).text().to_string();
         match modal.kind {
-            ModalKind::NewPlaylist { tracks } => self.create_playlist(modal.input.text, tracks, cx),
+            ModalKind::NewPlaylist { tracks } => self.create_playlist(text, tracks, cx),
             ModalKind::RenamePlaylist(i) => {
-                let name = modal.input.text.trim().to_string();
+                let name = text.trim().to_string();
                 if !name.is_empty()
                     && let Some(pl) = self.st.playlists.get_mut(i)
                 {
