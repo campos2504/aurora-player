@@ -16,7 +16,7 @@ use crate::paths;
 /// Musepack ficam de fora até termos decodificadores para eles.
 pub const AUDIO_EXTENSIONS: &[&str] = &[
     "mp3", "flac", "ogg", "oga", "m4a", "m4b", "mp4", "aac", "alac", "wav", "wave", "aif", "aiff", "aifc", "caf",
-    "mka",
+    "mka", "dsf", "dff",
 ];
 
 pub fn is_audio(path: &Path) -> bool {
@@ -59,6 +59,15 @@ pub struct Track {
     pub modified: u64,
     #[serde(skip)]
     pub search_key: String,
+    /// Faixa de CUE: `path` é sintético ("<arquivo>#NN", veja `formats::cue`) e o áudio
+    /// de verdade está aqui. Use `file_path()` para tudo que abre o arquivo.
+    #[serde(default)]
+    pub source_path: Option<PathBuf>,
+    #[serde(default)]
+    pub cue_start_ms: Option<u64>,
+    /// `None` = até o fim do arquivo.
+    #[serde(default)]
+    pub cue_end_ms: Option<u64>,
 }
 
 impl Track {
@@ -75,7 +84,28 @@ impl Track {
         format!("{}\u{1f}{}", self.album.to_lowercase(), artist.to_lowercase())
     }
 
+    /// Arquivo real no disco (difere de `path` nas faixas de CUE).
+    pub fn file_path(&self) -> &Path {
+        self.source_path.as_deref().unwrap_or(&self.path)
+    }
+
+    pub fn is_cue(&self) -> bool {
+        self.source_path.is_some()
+    }
+
+    /// O que o motor deve tocar: o arquivo e, nas faixas de CUE, o trecho.
+    pub fn media(&self) -> crate::formats::Media {
+        crate::formats::Media {
+            file: self.file_path().to_path_buf(),
+            start: std::time::Duration::from_millis(self.cue_start_ms.unwrap_or(0)),
+            end: self.cue_end_ms.map(std::time::Duration::from_millis),
+        }
+    }
+
     pub fn quality_label(&self) -> String {
+        if let Some(sr) = self.sample_rate.filter(|&sr| sr >= 1_000_000) {
+            return format!("{} · {}", self.format, crate::formats::dsd::rate_label(sr));
+        }
         let mut parts = vec![self.format.clone()];
         if let Some(bits) = self.bit_depth {
             parts.push(format!("{bits}-bit"));
@@ -286,6 +316,7 @@ pub struct ScanProgress {
 /// Varre as pastas reaproveitando faixas já conhecidas que não mudaram (pela data de modificação).
 pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: Arc<ScanProgress>) -> Vec<Track> {
     let mut files = Vec::new();
+    let mut cue_files = Vec::new();
     for folder in folders {
         if folder.is_file() {
             if is_audio(folder) {
@@ -300,11 +331,14 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
             if entry.file_type().is_file() && is_audio(entry.path()) {
                 files.push(entry.into_path());
                 progress.found.fetch_add(1, Ordering::Relaxed);
+            } else if entry.file_type().is_file() && crate::formats::cue::is_cue(entry.path()) {
+                cue_files.push(entry.into_path());
             }
         }
     }
     files.sort();
     files.dedup();
+    let cues = crate::formats::cue::CueIndex::new(&cue_files, &files, previous);
 
     let covers_dir = paths::covers_dir();
     let mut cover_cache: HashMap<PathBuf, Option<(PathBuf, Option<u32>)>> = HashMap::new();
@@ -318,6 +352,14 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
             .ok()
             .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
             .map_or(0, |d| d.as_secs());
+        // Arquivo dividido por CUE: entram as faixas virtuais no lugar do arquivo inteiro.
+        if let Some(tracks) = cues.expand(&path, modified, previous.get(&path), || {
+            read_track(&path, modified, &covers_dir, &mut cover_cache)
+        }) {
+            out.extend(tracks);
+            progress.done.fetch_add(1, Ordering::Relaxed);
+            continue;
+        }
         let reused = previous
             .get(&path)
             .filter(|t| t.modified == modified && t.cover.as_ref().is_none_or(|c| c.exists()))
@@ -378,6 +420,9 @@ pub fn read_track(
             }
         }
         Err(err) => log::debug!("sem tags em {}: {err}", path.display()),
+    }
+    if crate::formats::dsd::is_dsd(path) {
+        crate::formats::dsd::fill_track(path, &mut track);
     }
 
     if let Some((bytes, ext)) = embedded_cover {

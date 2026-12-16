@@ -618,7 +618,7 @@ impl Aurora {
         }
         let Some(track) = self.library.tracks.get(idx).cloned() else { return };
         self.transition = None;
-        match self.engine.load(&track.path, start, paused, self.gain_for(idx)) {
+        match self.engine.load(&track, start, paused, self.gain_for(idx)) {
             Ok(()) => {
                 self.failures = 0;
                 self.became_current(idx, start, !paused, cx);
@@ -721,8 +721,8 @@ impl Aurora {
             if remaining as f32 > cf * 1000.0 {
                 return;
             }
-            let path = next_track.path.clone();
-            match self.engine.crossfade_to(&path, cf, self.gain_for(next)) {
+            let media = next_track.media();
+            match self.engine.crossfade_to(media, cf, self.gain_for(next)) {
                 Ok(()) => {
                     self.queue = peek;
                     self.became_current(next, Duration::ZERO, true, cx);
@@ -735,8 +735,8 @@ impl Aurora {
                 }
             }
         } else if remaining < 6_000 {
-            let path = next_track.path.clone();
-            match self.engine.queue_gapless(&path, self.gain_for(next)) {
+            let media = next_track.media();
+            match self.engine.queue_gapless(media, self.gain_for(next)) {
                 Ok(()) => self.transition = Some(Transition::Gapless(next)),
                 Err(err) => {
                     log::warn!("não foi possível pré-carregar a próxima faixa: {err:#}");
@@ -766,7 +766,8 @@ impl Aurora {
         self.online_track_started(&path, cx);
         let task = cx.background_executor().spawn({
             let path = path.clone();
-            async move { lyrics::load(&path) }
+            // Faixas de CUE não têm arquivo próprio: só letra da internet.
+            async move { if crate::formats::cue::is_virtual(&path) { Default::default() } else { lyrics::load(&path) } }
         });
         cx.spawn(async move |this, cx| {
             let lyrics = task.await;
@@ -1399,7 +1400,7 @@ impl Aurora {
             if t.replay_gain_db.is_some() {
                 t.analyzed = true;
             } else {
-                pending.push(t.path.clone());
+                pending.push((t.path.clone(), t.media()));
             }
         }
         if pending.is_empty() {
@@ -1415,9 +1416,9 @@ impl Aurora {
                 let tasks: Vec<_> = chunk
                     .iter()
                     .cloned()
-                    .map(|p| {
+                    .map(|(p, media)| {
                         cx.background_executor().spawn(async move {
-                            let m = loudness::analyze(&p);
+                            let m = loudness::analyze(media);
                             (p, m)
                         })
                     })

@@ -404,7 +404,7 @@ impl Aurora {
         // Álbum, artista e pasta só fazem sentido para uma faixa.
         let album = single.then(|| self.library.albums.iter().position(|a| a.tracks.contains(&first))).flatten();
         let artist = single.then(|| self.library.artists.iter().position(|a| a.tracks.contains(&first))).flatten();
-        let path = single.then(|| self.track(first).map(|t| t.path.clone())).flatten();
+        let path = single.then(|| self.track(first).map(|t| t.file_path().to_path_buf())).flatten();
 
         let mut body = div()
             .id("ctx-menu")

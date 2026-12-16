@@ -6,17 +6,15 @@
 //! - **crossfade**: a próxima faixa começa no outro deck subindo de volume enquanto
 //!   a atual desce, e os papéis se invertem.
 
-use std::fs::File;
-use std::io::BufReader;
-use std::path::Path;
 use std::sync::Arc;
 use std::sync::atomic::{AtomicU64, Ordering};
 use std::time::{Duration, Instant};
 
-use anyhow::{Context as _, Result, anyhow};
-use rodio::{ChannelCount, Decoder, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
+use anyhow::{Result, anyhow};
+use rodio::{ChannelCount, DeviceSinkBuilder, MixerDeviceSink, Player, SampleRate, Source};
 
 use crate::dsp::{Analyzer, DspParams, Fader, Processor};
+use crate::formats::{self, BoxedSource, Media};
 
 /// Fonte que passa cada amostra pelo equalizador/ganho, aplica o fader do deck
 /// e alimenta o analisador.
@@ -158,23 +156,14 @@ impl AudioEngine {
         }
     }
 
-    fn decode(path: &Path) -> Result<Decoder<BufReader<File>>> {
-        let file = File::open(path).with_context(|| format!("abrindo {}", path.display()))?;
-        let len = file.metadata().map(|m| m.len()).unwrap_or(0);
-        let mut builder = Decoder::builder()
-            .with_data(BufReader::with_capacity(256 * 1024, file))
-            .with_byte_len(len)
-            .with_seekable(true)
-            .with_gapless(true);
-        if let Some(ext) = path.extension().and_then(|e| e.to_str()) {
-            builder = builder.with_hint(&ext.to_ascii_lowercase());
-        }
-        builder.build().map_err(|e| anyhow!("formato não suportado: {e}"))
+    /// Decodificador certo para o formato (rodio/symphonia, DSD) e, nas faixas de CUE, o trecho.
+    fn decode(media: &Media) -> Result<BoxedSource> {
+        formats::open(media)
     }
 
     /// Coloca a faixa no fim da fila do deck, seguida do aviso de término.
-    fn append(&mut self, deck: usize, path: &Path, gain_db: Option<f32>) -> Result<Item> {
-        let decoder = Self::decode(path)?;
+    fn append(&mut self, deck: usize, media: &Media, gain_db: Option<f32>) -> Result<Item> {
+        let decoder = Self::decode(media)?;
         let generation = self.next_generation;
         self.next_generation += 1;
         let d = &self.decks[deck];
@@ -204,12 +193,13 @@ impl AudioEngine {
     }
 
     /// Carrega e começa a tocar um arquivo (troca seca: limpa os dois decks).
-    pub fn load(&mut self, path: &Path, start: Duration, paused: bool, gain_db: Option<f32>) -> Result<()> {
+    pub fn load(&mut self, media: impl Into<Media>, start: Duration, paused: bool, gain_db: Option<f32>) -> Result<()> {
+        let media = &media.into();
         if self.decks.is_empty() {
             return Err(anyhow!("nenhum dispositivo de áudio disponível"));
         }
         // Decodifica antes de parar o que está tocando: se o arquivo falhar, nada muda.
-        Self::decode(path)?;
+        Self::decode(media)?;
         for d in &self.decks {
             d.player.clear();
             d.fader.set(1.0);
@@ -218,7 +208,7 @@ impl AudioEngine {
         self.queued = None;
         self.analyzer.clear();
         let deck = self.active;
-        let item = self.append(deck, path, gain_db)?;
+        let item = self.append(deck, media, gain_db)?;
         self.current = Some(item);
         let player = &self.decks[deck].player;
         player.set_volume(perceptual(self.volume));
@@ -235,12 +225,12 @@ impl AudioEngine {
     }
 
     /// Enfileira a próxima faixa no deck ativo para tocar sem nenhuma pausa.
-    pub fn queue_gapless(&mut self, path: &Path, gain_db: Option<f32>) -> Result<()> {
+    pub fn queue_gapless(&mut self, media: impl Into<Media>, gain_db: Option<f32>) -> Result<()> {
         if self.current.is_none() || self.queued.is_some() {
             return Ok(());
         }
         let deck = self.active;
-        self.queued = Some(self.append(deck, path, gain_db)?);
+        self.queued = Some(self.append(deck, &media.into(), gain_db)?);
         Ok(())
     }
 
@@ -249,16 +239,17 @@ impl AudioEngine {
     }
 
     /// Começa a próxima faixa no outro deck, fazendo o crossfade em `secs` segundos.
-    pub fn crossfade_to(&mut self, path: &Path, secs: f32, gain_db: Option<f32>) -> Result<()> {
+    pub fn crossfade_to(&mut self, media: impl Into<Media>, secs: f32, gain_db: Option<f32>) -> Result<()> {
+        let media = media.into();
         if self.decks.len() < 2 {
-            return self.load(path, Duration::ZERO, false, gain_db);
+            return self.load(media, Duration::ZERO, false, gain_db);
         }
         let old = self.active;
         let new = 1 - old;
         let incoming = &self.decks[new];
         incoming.player.clear();
         incoming.fader.set(0.0);
-        let item = self.append(new, path, gain_db)?;
+        let item = self.append(new, &media, gain_db)?;
         let incoming = &self.decks[new];
         incoming.player.set_volume(perceptual(self.volume));
         incoming.player.set_speed(self.speed);

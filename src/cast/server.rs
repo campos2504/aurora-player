@@ -243,7 +243,7 @@ mod tests {
         assert_eq!(ct("a.ogg"), Some("audio/ogg"));
         assert_eq!(ct("a.opus"), Some("audio/ogg"));
         assert_eq!(ct("a.wav"), Some("audio/wav"));
-        for unsupported in ["a.aiff", "a.aif", "a.caf", "a.mka", "a.alac", "a.ape", "a.wv", "sem-extensão"] {
+        for unsupported in ["a.aiff", "a.aif", "a.caf", "a.mka", "a.alac", "a.ape", "a.wv", "a.dsf", "a.DFF", "a.flac#03", "sem-extensão"] {
             assert_eq!(ct(unsupported), None, "{unsupported}");
         }
         assert_eq!(image_type(Path::new("c.JPG")), Some("image/jpeg"));
