@@ -81,6 +81,15 @@ sudo apt install libasound2-dev libxkbcommon-dev libxkbcommon-x11-dev libwayland
   libvulkan-dev libfontconfig-dev libfreetype-dev libx11-xcb-dev libxcb1-dev libdbus-1-dev pkg-config
 ```
 
+### Validar o Linux sem uma máquina Linux
+
+Com Docker (ou OrbStack), compila e roda os testes num Ubuntu 24.04 com as mesmas dependências do CI:
+
+```bash
+docker run --rm -v "$PWD":/src:ro -v aurora-linux-target:/target -v aurora-linux-cargo:/root/.cargo/registry \
+  ubuntu:24.04 bash /src/scripts/linux-docker-build.sh
+```
+
 ### Executáveis prontos (GitHub Actions)
 
 O workflow [`.github/workflows/release.yml`](.github/workflows/release.yml) **não roda a cada commit**. Ele só é disparado:
