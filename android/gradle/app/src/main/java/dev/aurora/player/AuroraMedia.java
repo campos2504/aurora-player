@@ -61,6 +61,8 @@ public final class AuroraMedia {
     private static volatile boolean sAttached;
     private static PlaybackGuard sGuard;
     private static RustPlayer sPlayer;
+    /** O processo está encerrando (thread principal). */
+    private static boolean sQuitting;
 
     private AuroraMedia() {}
 
@@ -112,6 +114,8 @@ public final class AuroraMedia {
             sGuard.onStateChanged(state);
             if (state == STATE_PLAYING) AuroraActivity.requestNotificationPermissionOnce();
             changed();
+            // A fila acabou (ou "parar" na notificação) sem nenhuma tela aberta: nada mais a fazer.
+            if (state == STATE_STOPPED && !AuroraActivity.hasUi()) quitProcess();
         });
     }
 
@@ -130,6 +134,60 @@ public final class AuroraMedia {
         sApp.stopService(new Intent(sApp, AuroraPlaybackService.class));
         Log.i(TAG, "ponte encerrada");
     }
+
+    // ───────────── ciclo de vida do processo (thread principal) ─────────────
+    //
+    // O app Rust não depende da Activity: com música tocando ele segue sem tela, preso ao
+    // serviço em primeiro plano. Quando não há tela nem reprodução (app tirado dos recentes
+    // pausado, notificação dispensada, fila no fim, serviço parado pelo sistema), o processo
+    // encerra como antes; a próxima abertura começa do zero.
+
+    static boolean isPlaying() {
+        return sAttached && snapshot.state == STATE_PLAYING;
+    }
+
+    /** A última Activity foi fechada (ex.: tirada dos recentes). */
+    static void onUiGone() {
+        if (isPlaying()) {
+            Log.i(TAG, "tela fechada; a reprodução continua no serviço");
+        } else {
+            quitProcess();
+        }
+    }
+
+    /** O serviço de mídia terminou (parado por nós, pela media3 ou pelo sistema). */
+    static void onServiceDestroyed() {
+        if (sQuitting) {
+            killProcess();
+        } else if (!AuroraActivity.hasUi() && !isPlaying()) {
+            quitProcess();
+        }
+    }
+
+    /**
+     * Salva o estado do app (Rust), para a sessão e o serviço (a notificação some) e encerra o
+     * processo. O sistema também mata o processo logo depois de uma tarefa removida sem
+     * serviço, por isso o estado é salvo antes de tudo.
+     */
+    static void quitProcess() {
+        if (sQuitting) return;
+        sQuitting = true;
+        Log.i(TAG, "sem tela e sem reprodução: encerrando o processo");
+        nativeQuit();
+        boolean service = AuroraPlaybackService.isRunning();
+        shutdown();
+        // Com o serviço de pé, espera o onDestroy dele (onServiceDestroyed) para a media3
+        // tirar a notificação; o atraso é só uma garantia.
+        new Handler(Looper.getMainLooper()).postDelayed(AuroraMedia::killProcess, service ? 2000 : 0);
+    }
+
+    private static void killProcess() {
+        Log.i(TAG, "processo encerrado");
+        android.os.Process.killProcess(android.os.Process.myPid());
+    }
+
+    /** Encerra o app Rust, que salva o estado (android/src/lib.rs); bloqueia até 1,5 s. */
+    private static native void nativeQuit();
 
     // ───────────── Java → Rust ─────────────
 

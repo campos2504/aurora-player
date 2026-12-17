@@ -86,8 +86,10 @@ impl Aurora {
                 this.smart.confirm_delete = None;
                 this.close_smart_editor(window, cx);
             } else if this.browse.history.is_empty() {
-                // Nada para voltar: no Android o "Voltar" segue para a Activity (app vai para o fundo).
+                // Nada para voltar: no Android o "Voltar" manda o app para o fundo.
                 cx.propagate();
+                #[cfg(target_os = "android")]
+                crate::android::leave_app();
             } else {
                 this.go_back(cx);
             }

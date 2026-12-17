@@ -1,4 +1,4 @@
-// Spike: empacota a libaurora.so (cargo-ndk → src/main/jniLibs) com a NativeActivity do gpui-mobile.
+// Spike: empacota a libaurora.so (cargo-ndk → src/main/jniLibs) com a Activity do Aurora (gpui-mobile host-driven).
 // As classes do Aurora (src/main/java: Activity, serviço de mídia, ponte JNI) entram normalmente;
 // as classes Java do gpui-mobile são compiladas a partir do checkout do crate (o `build.sh`
 // descobre o caminho via `cargo metadata` e passa `-PgpuiMobileSrc=<crate>/src`).
@@ -24,7 +24,6 @@ android {
         ndk {
             abiFilters += listOf("arm64-v8a")
         }
-        manifestPlaceholders["nativeLibraryName"] = "aurora"
     }
 
     buildTypes {

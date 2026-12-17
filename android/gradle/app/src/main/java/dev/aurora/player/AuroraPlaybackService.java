@@ -23,8 +23,15 @@ import androidx.media3.session.MediaSessionService;
 public final class AuroraPlaybackService extends MediaSessionService {
     private static final String TAG = "AuroraService";
 
+    private static boolean sRunning;
+
     private RustPlayer mPlayer;
     private MediaSession mSession;
+
+    /** O serviço (com a sessão) existe? Thread principal. */
+    static boolean isRunning() {
+        return sRunning;
+    }
 
     @Override
     public void onCreate() {
@@ -41,7 +48,12 @@ public final class AuroraPlaybackService extends MediaSessionService {
         notifications.setSmallIcon(R.drawable.ic_notification);
         setMediaNotificationProvider(notifications);
         mPlayer = new RustPlayer();
+        // Tocar na notificação abre a tela como o inicializador: traz a tarefa existente para a
+        // frente (singleTask) ou, sem tarefa (app tirado dos recentes), cria uma Activity nova,
+        // que se liga ao app Rust que continua tocando.
         Intent open = new Intent(this, AuroraActivity.class)
+                .setAction(Intent.ACTION_MAIN)
+                .addCategory(Intent.CATEGORY_LAUNCHER)
                 .setFlags(Intent.FLAG_ACTIVITY_NEW_TASK | Intent.FLAG_ACTIVITY_SINGLE_TOP);
         PendingIntent sessionActivity = PendingIntent.getActivity(
                 this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
@@ -53,6 +65,7 @@ public final class AuroraPlaybackService extends MediaSessionService {
         // para a media3 publicar a notificação e gerenciar o primeiro plano.
         addSession(mSession);
         AuroraMedia.attachPlayer(mPlayer);
+        sRunning = true;
         Log.i(TAG, "sessão criada");
     }
 
@@ -63,14 +76,17 @@ public final class AuroraPlaybackService extends MediaSessionService {
     }
 
     /**
-     * App removido dos recentes. O motor Rust vive na Activity (o gpui-mobile encerra o app
-     * junto com ela), então a reprodução não sobrevive: pausa e encerra o serviço.
+     * App removido dos recentes. O motor Rust não depende da Activity: tocando, a música
+     * continua (com a notificação e a tela de bloqueio); pausado, o processo encerra.
      */
     @Override
     public void onTaskRemoved(@Nullable Intent rootIntent) {
-        Log.i(TAG, "tarefa removida: encerrando serviço");
-        if (mSession != null) AuroraMedia.send(AuroraMedia.CMD_PAUSE, 0);
-        stopSelf();
+        if (AuroraMedia.isPlaying()) {
+            Log.i(TAG, "tarefa removida: a reprodução continua");
+        } else {
+            Log.i(TAG, "tarefa removida sem reprodução: encerrando");
+            AuroraMedia.quitProcess();
+        }
     }
 
     @Override
@@ -81,8 +97,11 @@ public final class AuroraPlaybackService extends MediaSessionService {
             mPlayer.release();
             mSession = null;
         }
+        boolean wasRunning = sRunning;
+        sRunning = false;
         Log.i(TAG, "serviço encerrado");
         super.onDestroy();
+        if (wasRunning) AuroraMedia.onServiceDestroyed();
     }
 
     /**

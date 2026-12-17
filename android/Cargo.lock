@@ -550,9 +550,13 @@ dependencies = [
  "android-activity",
  "android_logger",
  "aurora-player",
+ "futures",
  "gpui-mobile",
  "gpui-pre",
+ "jni 0.22.5",
  "log",
+ "ndk",
+ "ndk-context",
 ]
 
 [[package]]

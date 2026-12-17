@@ -1,8 +1,38 @@
 # Aurora no Android
 
 `android/build.sh --release [--install]` compila a `libaurora.so` (cargo-ndk) e gera o APK (Gradle).
-A UI é o gpui-mobile (NativeActivity); o código Java do Aurora fica em
+A UI é o gpui-mobile pela entrada "host-driven" (ver abaixo); o código Java do Aurora fica em
 `gradle/app/src/main/java/dev/aurora/player/`.
+
+## Activity e ciclo de vida do processo
+
+O gpui roda pela entrada host-driven do gpui-mobile (`gpui_mobile::android::host`), não pela
+NativeActivity: uma thread `gpui-main`, criada na primeira abertura e viva enquanto o processo
+viver, é dona da `Platform`, do `App` e da janela. A `AuroraActivity` é uma Activity comum com
+uma `SurfaceView`; ela só empresta a superfície e repassa toque, teclas, teclado virtual
+(`AuroraInput`, adaptado do `GpuiInputActivity`) e áreas seguras (`android/src/lib.rs`).
+
+Na NativeActivity, cada Activity ganha uma thread nativa nova e o `onDestroy` espera o
+`android_main` terminar; o gpui não pode ser recriado em outra thread ("must construct App on
+main thread"), então destruir a Activity encerrava o app. Na entrada host-driven, destruir a
+Activity só devolve a superfície (`term_window` mantém o renderer), e uma Activity nova entrega
+outra superfície à mesma janela: a biblioteca, a fila, o motor de áudio e a sessão de mídia
+continuam os mesmos, sem duplicar nada nem mudar o desktop.
+
+- Tirar o app dos recentes tocando: a música continua com a notificação e a tela de bloqueio
+  (próxima/anterior/busca, avanço pela fila). Abrir pelo inicializador ou tocar na notificação
+  cria uma Activity nova, que mostra a faixa, a posição e a fila de agora.
+- Sem tela e sem reprodução (tirado dos recentes pausado, fila no fim, "parar", notificação
+  dispensada ou serviço parado pelo sistema depois de um tempo pausado): `AuroraMedia.quitProcess`
+  pede ao Rust para salvar o estado (`nativeQuit`, os `on_app_quit` do gpui), para o serviço e
+  encerra o processo. A próxima abertura começa do zero, como antes.
+- "Voltar" na raiz manda a tarefa para o fundo (o Rust decide; sem nada para fechar chama
+  `AuroraActivity.moveToBack`).
+- Limitações: a árvore de acessibilidade (AccessKit) é ligada à `SurfaceView` da primeira
+  Activity, quando a janela abre; depois de reabrir, o leitor de tela pode não enxergar a
+  interface até uma abertura limpa. Sem o `AndroidApp`, o gpui-mobile não
+  carrega a fonte de emoji embutida nem acompanha o modo escuro do sistema (o Aurora não usa
+  nenhum dos dois).
 
 ## Biblioteca do aparelho (MediaStore)
 
@@ -59,9 +89,4 @@ com o sistema.
 - `PlaybackGuard`: foco de áudio (pausa em chamadas e outros players, retoma depois de perdas
   temporárias, abaixa o volume quando outro app fala por cima), pausa ao desconectar o fone e
   wake lock parcial enquanto toca.
-- `AuroraActivity`: "Voltar" na raiz manda o app para o fundo (a música continua); pede a
-  permissão de notificações (Android 13+) na primeira reprodução.
-
-Remover o app dos recentes destrói a Activity, e o gpui-mobile encerra o app Rust junto com
-ela: o serviço é parado e o processo termina (a música para). Continuar tocando nesse caso
-exige que o gpui-mobile sobreviva à destruição da Activity.
+- `AuroraActivity`: pede a permissão de notificações (Android 13+) na primeira reprodução.

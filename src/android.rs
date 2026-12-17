@@ -33,3 +33,16 @@ pub fn load_app_class<'local>(env: &mut Env<'local>, name: &str) -> jni::errors:
     // SAFETY: `loadClass` devolve um `java.lang.Class`.
     Ok(unsafe { JClass::from_raw(env, class.into_raw()) })
 }
+
+/// "Voltar" sem nada para fechar no app: a Activity vai para o fundo (a música continua).
+pub fn leave_app() {
+    let Some(vm) = vm() else { return };
+    let result = vm.attach_current_thread(|env| -> jni::errors::Result<()> {
+        let class = load_app_class(env, "dev.aurora.player.AuroraActivity")?;
+        env.call_static_method(&class, jni_str!("moveToBack"), jni_sig!("()V"), &[])?;
+        Ok(())
+    });
+    if let Err(err) = result {
+        log::warn!("não foi possível mandar o app para o fundo: {err}");
+    }
+}

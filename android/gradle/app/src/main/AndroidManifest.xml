@@ -1,5 +1,6 @@
 <?xml version="1.0" encoding="utf-8" ?>
-<!-- NativeActivity do gpui-mobile (estendida em AuroraActivity) carregando libaurora.so. -->
+<!-- AuroraActivity (Activity comum com SurfaceView) carregando libaurora.so; o gpui roda pela
+     entrada host-driven do gpui-mobile, numa thread que sobrevive à Activity. -->
 <manifest xmlns:android="http://schemas.android.com/apk/res/android">
 
     <!-- Letras/capas online, scrobbling e Chromecast. -->
@@ -44,7 +45,6 @@
             android:theme="@style/GpuiSplashTheme"
             android:windowSoftInputMode="adjustResize"
         >
-            <meta-data android:name="android.app.lib_name" android:value="${nativeLibraryName}" />
             <intent-filter>
                 <action android:name="android.intent.action.MAIN" />
                 <category android:name="android.intent.category.LAUNCHER" />
