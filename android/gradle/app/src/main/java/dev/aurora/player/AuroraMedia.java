@@ -2,13 +2,10 @@ package dev.aurora.player;
 
 import android.content.Context;
 import android.content.Intent;
-import android.net.Uri;
 import android.os.Handler;
 import android.os.Looper;
 import android.os.SystemClock;
 import android.util.Log;
-
-import java.io.File;
 
 /**
  * Ponte JNI entre o motor do Aurora (Rust, src/media/android.rs) e a MediaSession.
@@ -40,7 +37,9 @@ public final class AuroraMedia {
         String title = "";
         String artist = "";
         String album = "";
-        Uri artwork;
+        /** Arquivo da capa (armazenamento privado) e a versão reduzida em bytes, se já pronta. */
+        String artworkPath;
+        byte[] artworkData;
         long durationMs;
         /** Muda a cada faixa: identifica o item da sessão. */
         int trackSerial;
@@ -85,11 +84,23 @@ public final class AuroraMedia {
             s.title = title != null ? title : "";
             s.artist = artist != null ? artist : "";
             s.album = album != null ? album : "";
-            s.artwork = cover != null ? Uri.fromFile(new File(cover)) : null;
+            s.artworkPath = cover;
+            s.artworkData = cover != null ? AuroraArtwork.cached(cover) : null;
             s.durationMs = Math.max(0, durationMs);
             s.trackSerial++;
             changed();
+            if (cover != null && s.artworkData == null) {
+                AuroraArtwork.load(cover, AuroraMedia::artworkReady);
+            }
         });
+    }
+
+    /** Thread principal: a capa reduzida ficou pronta (vale só se a faixa ainda for a mesma). */
+    private static void artworkReady(String path, byte[] bytes) {
+        Snapshot s = snapshot;
+        if (bytes == null || !path.equals(s.artworkPath)) return;
+        s.artworkData = bytes;
+        changed();
     }
 
     public static void setPlayback(int state, long positionMs) {

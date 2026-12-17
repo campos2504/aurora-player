@@ -57,7 +57,7 @@ final class RustPlayer extends SimpleBasePlayer {
                 .setTitle(s.title)
                 .setArtist(s.artist)
                 .setAlbumTitle(s.album)
-                .setArtworkUri(s.artwork)
+                .setArtworkData(s.artworkData, s.artworkData != null ? MediaMetadata.PICTURE_TYPE_FRONT_COVER : null)
                 .setDurationMs(s.durationMs > 0 ? s.durationMs : null)
                 .build();
         MediaItem item = new MediaItem.Builder()

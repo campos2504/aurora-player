@@ -49,6 +49,13 @@ com o sistema.
   plano ficam com a media3.
 - `RustPlayer`: `SimpleBasePlayer` que espelha o motor (a playlist da sessão tem só a faixa
   atual; próxima/anterior vão para a fila do Rust).
+- `AuroraArtwork`: a capa vai para a sessão como bytes (`MediaMetadata.artworkData`, JPEG de até
+  512 px, preparado numa thread própria e guardado num cache pequeno por arquivo). As capas ficam
+  no armazenamento privado do app: um `file://` só abre dentro do processo, e a notificação, a
+  tela de bloqueio, relógios e carros não teriam acesso. Com os bytes, a media3 decodifica no
+  processo do app e entrega o bitmap à sessão do sistema, sem URI, `FileProvider` nem permissão
+  concedida a cada pacote que lê a sessão. Faixa sem capa: a sessão fica sem arte (o sistema
+  usa o ícone do app).
 - `PlaybackGuard`: foco de áudio (pausa em chamadas e outros players, retoma depois de perdas
   temporárias, abaixa o volume quando outro app fala por cima), pausa ao desconectar o fone e
   wake lock parcial enquanto toca.
