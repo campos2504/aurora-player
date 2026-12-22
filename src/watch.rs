@@ -7,6 +7,7 @@
 //! a atualização é calculada.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
 use std::fs;
 use std::path::{Path, PathBuf};
 use std::sync::mpsc;
@@ -225,8 +226,13 @@ pub fn compute_update(changes: &ChangeSet, relevant: &[Track], roots: &[PathBuf]
         return up;
     }
 
+    // Disco desconectado com o app aberto: as faixas dele não foram apagadas.
+    let offline: Vec<&PathBuf> = roots.iter().filter(|r| crate::library::root_unavailable(r)).collect();
     for t in relevant {
         let file = t.file_path();
+        if offline.iter().any(|r| file.starts_with(r)) {
+            continue;
+        }
         if !file.is_file() || !under_roots(file) {
             up.removed.push(t.path.clone());
         }
@@ -275,8 +281,11 @@ pub fn compute_update(changes: &ChangeSet, relevant: &[Track], roots: &[PathBuf]
     up
 }
 
+/// Diferença de duração tolerada entre duas leituras do mesmo áudio.
+const SAME_AUDIO_MS: u64 = 1000;
+
 fn same_audio(a: &Track, b: &Track) -> bool {
-    a.duration_ms.abs_diff(b.duration_ms) <= 1000
+    a.duration_ms.abs_diff(b.duration_ms) <= SAME_AUDIO_MS
 }
 
 /// Pares (de, para) entre faixas removidas e novas: os informados pelo sistema e, para os demais,
@@ -324,6 +333,138 @@ fn detect_renames(changes: &ChangeSet, up: &Update, known: &HashMap<&Path, &Trac
         }
     }
     out
+}
+
+/// O que identifica uma faixa ao procurar para onde ela foi: nome do arquivo e/ou tags.
+type MoveKey<'a> = (Option<&'a OsStr>, [&'a str; 3]);
+type MoveCriterion = for<'a> fn(&'a Track) -> Option<MoveKey<'a>>;
+
+fn name_key(t: &Track) -> Option<MoveKey<'_>> {
+    Some((Some(t.path.file_name()?), [""; 3]))
+}
+
+fn tags_key(t: &Track) -> Option<MoveKey<'_>> {
+    (!t.title.is_empty()).then_some((None, [&t.title, &t.artist, &t.album]))
+}
+
+fn name_and_tags_key(t: &Track) -> Option<MoveKey<'_>> {
+    Some((name_key(t)?.0, tags_key(t)?.1))
+}
+
+/// Faixas por chave e, em cada chave, por duração: mesmo com milhares de "01.flac", achar as de
+/// duração parecida é uma busca binária.
+struct MoveIndex<'a> {
+    key: MoveCriterion,
+    by_key: HashMap<MoveKey<'a>, Vec<(u64, usize)>>,
+}
+
+impl<'a> MoveIndex<'a> {
+    /// Só entram as faixas com `free[i]`.
+    fn new(key: MoveCriterion, tracks: &[&'a Track], free: &[bool]) -> Self {
+        let mut by_key: HashMap<MoveKey<'a>, Vec<(u64, usize)>> = HashMap::new();
+        for (i, &t) in tracks.iter().enumerate().filter(|&(i, _)| free[i]) {
+            if let Some(k) = key(t) {
+                by_key.entry(k).or_default().push((t.duration_ms, i));
+            }
+        }
+        by_key.values_mut().for_each(|v| v.sort_unstable());
+        Self { key, by_key }
+    }
+
+    /// Faixas com a mesma chave de `t` e duração a até [`SAME_AUDIO_MS`].
+    fn candidates<'s>(&'s self, t: &'s Track) -> &'s [(u64, usize)] {
+        let Some(list) = (self.key)(t).and_then(|k| self.by_key.get(&k)) else { return &[] };
+        let start = list.partition_point(|&(d, _)| d < t.duration_ms.saturating_sub(SAME_AUDIO_MS));
+        let end = list.partition_point(|&(d, _)| d <= t.duration_ms.saturating_add(SAME_AUDIO_MS));
+        &list[start..end]
+    }
+}
+
+/// A única candidata de `t` somando todos os índices (`None` se não há ou se há mais de uma).
+fn only_candidate(t: &Track, indexes: &[MoveIndex]) -> Option<usize> {
+    let mut found = None;
+    for index in indexes {
+        match index.candidates(t) {
+            [] => {}
+            [(_, i)] if found.is_none_or(|f| f == *i) => found = Some(*i),
+            _ => return None,
+        }
+    }
+    found
+}
+
+/// Pares (de, para) dos arquivos movidos ou renomeados entre a biblioteca anterior e o resultado
+/// de uma varredura completa, que não tem eventos do sistema para dizer o que mudou (o app estava
+/// fechado). Consulta o disco: rode em segundo plano.
+///
+/// Só conta como movida a faixa cujo arquivo não existe mais numa pasta acessível de `roots` (um
+/// disco desconectado não moveu nada), e só se a candidata é única nos dois sentidos: na dúvida,
+/// é melhor não dar os favoritos de uma música a outra.
+pub fn detect_moved(
+    previous: &HashMap<PathBuf, Track>,
+    tracks: &[Track],
+    roots: &[PathBuf],
+) -> Vec<(PathBuf, PathBuf)> {
+    let fresh: Vec<&Track> = tracks.iter().filter(|t| !t.is_cue() && !previous.contains_key(&t.path)).collect();
+    if fresh.is_empty() || previous.is_empty() {
+        return Vec::new();
+    }
+    let present: HashSet<&Path> = tracks.iter().map(|t| t.path.as_path()).collect();
+    let (offline, online): (Vec<&PathBuf>, Vec<&PathBuf>) =
+        roots.iter().partition(|r| crate::library::root_unavailable(r));
+    let mut gone: Vec<&Track> = previous
+        .values()
+        .filter(|t| {
+            let file = t.file_path();
+            !t.is_cue()
+                && !present.contains(t.path.as_path())
+                && online.iter().any(|r| file.starts_with(r))
+                && !offline.iter().any(|r| file.starts_with(r))
+                && !file.exists()
+        })
+        .collect();
+    gone.sort_by(|a, b| a.path.cmp(&b.path));
+
+    let mut gone_free = vec![true; gone.len()];
+    let mut fresh_free = vec![true; fresh.len()];
+    let mut out = Vec::new();
+    // Primeiro quem bate em tudo: ao mover uma coleção inteira, os "01.flac" de cada álbum se
+    // distinguem pelas tags. Com o que sobra, basta o nome ou as tags.
+    let passes: [&[MoveCriterion]; 2] = [&[name_and_tags_key], &[name_key, tags_key]];
+    for criteria in passes {
+        let to_fresh: Vec<MoveIndex> = criteria.iter().map(|&k| MoveIndex::new(k, &fresh, &fresh_free)).collect();
+        let to_gone: Vec<MoveIndex> = criteria.iter().map(|&k| MoveIndex::new(k, &gone, &gone_free)).collect();
+        for (i, old) in gone.iter().enumerate() {
+            if gone_free[i]
+                && let Some(j) = only_candidate(old, &to_fresh)
+                && only_candidate(fresh[j], &to_gone) == Some(i)
+            {
+                gone_free[i] = false;
+                fresh_free[j] = false;
+                out.push((old.path.clone(), fresh[j].path.clone()));
+            }
+        }
+    }
+    out
+}
+
+/// Faixas de uma varredura completa em que as movidas mantêm o que o Aurora sabia delas (data de
+/// entrada, loudness). Devolve também os pares (de, para), para [`migrate_state`].
+pub fn follow_moved(
+    previous: &HashMap<PathBuf, Track>,
+    mut tracks: Vec<Track>,
+    roots: &[PathBuf],
+) -> (Vec<Track>, Vec<(PathBuf, PathBuf)>) {
+    let renames = detect_moved(previous, &tracks, roots);
+    let origin: HashMap<&Path, &Track> =
+        renames.iter().filter_map(|(from, to)| Some((to.as_path(), previous.get(from)?))).collect();
+    for t in &mut tracks {
+        if let Some(&old) = origin.get(t.path.as_path()) {
+            let added = if old.added > 0 { old.added } else { t.added };
+            *t = Track { added, ..merge_track(old, std::mem::take(t)) };
+        }
+    }
+    (tracks, renames)
 }
 
 /// Faixa relida (`new`) aproveitando o que o Aurora calculou/guardou na anterior: medições de
@@ -573,6 +714,112 @@ mod tests {
         assert_eq!((st.ratings.get(&b), st.last_played.get(&b)), (Some(&4), Some(&100)));
         assert_eq!(st.last_queue, vec![b.clone()]);
         assert_eq!(st.playlists[0].tracks, vec![c, b]);
+    }
+
+    fn song(path: &Path, title: &str, duration_ms: u64) -> Track {
+        Track {
+            path: path.to_path_buf(),
+            title: title.into(),
+            artist: "Artista".into(),
+            album: "Álbum".into(),
+            duration_ms,
+            ..Default::default()
+        }
+    }
+
+    fn by_path(tracks: &[Track]) -> HashMap<PathBuf, Track> {
+        tracks.iter().map(|t| (t.path.clone(), t.clone())).collect()
+    }
+
+    /// Movido e renomeado com o app fechado: a varredura completa mantém data, loudness e estado.
+    #[test]
+    fn full_scan_follows_moved_and_renamed_files() {
+        let dir = temp_dir("watch-moved");
+        let covers = dir.join(".covers");
+        let music = dir.join("música");
+        fs::create_dir_all(&covers).unwrap();
+        fs::create_dir_all(music.join("novo")).unwrap();
+        let (a, b, c) = (music.join("a.wav"), music.join("b.wav"), music.join("c.wav"));
+        for (p, title, ms) in [(&a, "A", 200), (&b, "B", 300), (&c, "C", 400)] {
+            write_wav(p, ms);
+            tag(p, title);
+        }
+        let mut old = scan(&music, &covers);
+        for t in &mut old {
+            t.added = 42;
+            t.loudness_lufs = Some(-9.0);
+            t.analyzed = true;
+        }
+        let (a2, b2) = (music.join("novo/a.wav"), music.join("b-renomeado.wav"));
+        fs::rename(&a, &a2).unwrap();
+        fs::rename(&b, &b2).unwrap();
+
+        let fresh = scan(&music, &covers).into_iter().map(|t| Track { added: 99, ..t }).collect();
+        let (tracks, renames) = follow_moved(&by_path(&old), fresh, std::slice::from_ref(&music));
+        assert_eq!(renames, vec![(a.clone(), a2.clone()), (b.clone(), b2.clone())]);
+        assert_eq!(titles(&tracks), ["A", "B", "C"]);
+        for t in tracks.iter().filter(|t| t.path != c) {
+            assert_eq!((t.added, t.loudness_lufs, t.analyzed), (42, Some(-9.0), true), "{}", t.path.display());
+        }
+        let mut st = PersistedState::default();
+        st.favorites.insert(a);
+        migrate_state(&mut st, &renames);
+        assert!(st.favorites.contains(&a2));
+    }
+
+    #[test]
+    fn ambiguous_moves_are_not_followed() {
+        let dir = temp_dir("watch-ambiguous");
+        let roots = [dir.clone()];
+        let at = |p: &str| dir.join(p);
+        // Uma sumiu e há duas iguais; duas iguais sumiram e só uma apareceu.
+        let one = [song(&at("a/x.mp3"), "X", 1000)];
+        let two = [song(&at("b/x.mp3"), "X", 1000), song(&at("c/x.mp3"), "X", 1500)];
+        assert!(detect_moved(&by_path(&one), &two, &roots).is_empty());
+        assert!(detect_moved(&by_path(&two), &one, &roots).is_empty());
+        // O nome aponta para uma e as tags para outra.
+        let split = [song(&at("b/x.mp3"), "Outra", 1000), song(&at("b/y.mp3"), "X", 1000)];
+        assert!(detect_moved(&by_path(&one), &split, &roots).is_empty());
+        // Duração diferente: não é a mesma gravação.
+        assert!(detect_moved(&by_path(&one), &[song(&at("b/x.mp3"), "X", 2001)], &roots).is_empty());
+        // Mesmo nome e duração em álbuns diferentes: as tags desempatam.
+        let old = [song(&at("a/01.mp3"), "X", 1000), song(&at("b/01.mp3"), "Y", 1000)];
+        let new = [song(&at("n/a/01.mp3"), "X", 1000), song(&at("n/b/01.mp3"), "Y", 1000)];
+        let expected: Vec<_> = old.iter().zip(&new).map(|(o, n)| (o.path.clone(), n.path.clone())).collect();
+        assert_eq!(detect_moved(&by_path(&old), &new, &roots), expected);
+    }
+
+    #[test]
+    fn existing_offline_and_cue_tracks_are_not_moves() {
+        let dir = temp_dir("watch-not-moved");
+        let (from, to) = (dir.join("a/x.mp3"), dir.join("b/x.mp3"));
+        let (old, new) = ([song(&from, "X", 1000)], [song(&to, "X", 1000)]);
+        let roots = [dir.clone()];
+        assert_eq!(detect_moved(&by_path(&old), &new, &roots), vec![(from.clone(), to.clone())]);
+        // Raiz da faixa antiga inacessível, ou que saiu da biblioteca.
+        assert!(detect_moved(&by_path(&old), &new, &[dir.clone(), dir.join("a")]).is_empty());
+        assert!(detect_moved(&by_path(&old), &new, &[dir.join("b")]).is_empty());
+        // Trechos de CUE seguem o arquivo do disco, não o próprio caminho.
+        let cue = |t: &Track| Track { source_path: Some(dir.join("disco.flac")), ..t.clone() };
+        assert!(detect_moved(&by_path(&[cue(&old[0])]), &new, &roots).is_empty());
+        assert!(detect_moved(&by_path(&old), &[cue(&new[0])], &roots).is_empty());
+        // O original continua lá: é uma cópia.
+        fs::create_dir_all(dir.join("a")).unwrap();
+        fs::write(&from, b"x").unwrap();
+        assert!(detect_moved(&by_path(&old), &new, &roots).is_empty());
+    }
+
+    /// 50 mil faixas com o mesmo nome e as mesmas tags: comparar todas com todas levaria minutos.
+    #[test]
+    fn detect_moved_scales_to_large_libraries() {
+        let dir = temp_dir("watch-large");
+        let make = |sub: &str| -> Vec<Track> {
+            (0..50_000u64).map(|i| song(&dir.join(format!("{sub}/{i}/01.flac")), "Faixa", i * 3000)).collect()
+        };
+        let (old, new) = (by_path(&make("a")), make("b"));
+        let start = Instant::now();
+        assert_eq!(detect_moved(&old, &new, std::slice::from_ref(&dir)).len(), 50_000);
+        assert!(start.elapsed() < Duration::from_secs(20), "{:?}", start.elapsed());
     }
 
     /// Espera eventos reais do sistema até `cond` valer (ou o tempo acabar).

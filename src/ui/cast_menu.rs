@@ -253,14 +253,10 @@ impl Aurora {
 
     /// Chamado a cada `tick`: descoberta, estado do aparelho, fim de faixa e quedas de conexão.
     pub(super) fn cast_tick(&mut self, cx: &mut Context<Self>) -> bool {
-        let (mut changed, removed) = self.cast.poll_discovery();
+        // Sumir da descoberta não encerra a transmissão: em Wi-Fi que perde multicast o registro
+        // mDNS expira com a conexão viva. A própria sessão detecta quando o aparelho cai.
+        let mut changed = self.cast.poll_discovery();
         let Some(session) = &mut self.cast.session else { return changed };
-        if removed.contains(&session.device.id) {
-            let name = session.device.name.clone();
-            self.notify_toast(format!("{name} saiu da rede · reprodução voltou para este computador"));
-            self.cast_disconnect(true, cx);
-            return true;
-        }
 
         let events = session.poll();
         if session.state == PlayerState::Playing {

@@ -95,6 +95,18 @@ impl Aurora {
         s.now_playing_pending = s.tracker.is_some();
     }
 
+    /// Executa `f` (que recarrega a faixa atual, `track`) sem reiniciar o acompanhamento dela:
+    /// senão o tempo ouvido se perderia ou a mesma audição seria enviada duas vezes.
+    pub(super) fn keep_scrobble_progress(&mut self, track: TrackIx, f: impl FnOnce(&mut Self)) {
+        let s = &mut self.scrobble;
+        let kept = (s.tracker.take(), s.waiting_start, s.now_playing_pending);
+        f(self);
+        if self.playback.current() == Some(track) && kept.0.is_some() {
+            let s = &mut self.scrobble;
+            (s.tracker, s.waiting_start, s.now_playing_pending) = kept;
+        }
+    }
+
     /// Chamado a cada tick: soma o tempo ouvido e dispara "tocando agora" e o scrobble.
     pub(super) fn scrobble_tick(&mut self, playing: bool, cx: &mut Context<Self>) {
         if self.scrobble.tracker.is_none() {
@@ -153,7 +165,12 @@ impl Aurora {
     fn scrobble_submit(&mut self, item: Scrobble, cx: &mut Context<Self>) {
         let mut queued = false;
         for service in Service::ALL {
-            if self.scrobble.connected(service) {
+            // Com conta mas sem o segredo (cofre ainda bloqueado ou com erro), espera na fila.
+            let account = match service {
+                Service::ListenBrainz => &self.st.scrobble.listenbrainz_user,
+                Service::LastFm => &self.st.scrobble.lastfm_user,
+            };
+            if self.scrobble.connected(service) || account.is_some() {
                 self.scrobble.queue.push(service, item.clone());
                 queued = true;
             }
@@ -333,8 +350,8 @@ impl Aurora {
 
     fn listenbrainz_disconnect(&mut self, cx: &mut Context<Self>) {
         self.scrobble.lb_token = None;
-        self.st.scrobble.listenbrainz_user = None;
-        self.scrobble_disconnected(Service::ListenBrainz);
+        let user = self.st.scrobble.listenbrainz_user.take();
+        self.scrobble_disconnected(Service::ListenBrainz, user);
         store_secret(secrets::LISTENBRAINZ_TOKEN, None, cx);
     }
 
@@ -343,19 +360,28 @@ impl Aurora {
         let i = slot(service);
         self.scrobble.needs_reconnect[i] = false;
         self.scrobble.last_error[i] = None;
+        // Pendentes de outra conta não vão para esta.
+        if self.st.scrobble.kept_for[i].take().is_some_and(|kept| kept != user) {
+            self.scrobble.queue.clear(service);
+            self.scrobble.queue.save();
+        }
         self.notify_toast(format!("{} conectado como {user}", service.name()));
         self.mark_dirty();
         self.scrobble_pump(cx);
     }
 
-    /// Conta desconectada: limpa os erros e descarta a fila pendente do serviço.
-    fn scrobble_disconnected(&mut self, service: Service) {
+    /// Conta desconectada: limpa os erros e descarta a fila pendente do serviço — menos quando
+    /// ele recusou a sessão, porque desconectar é o caminho para reconectar.
+    fn scrobble_disconnected(&mut self, service: Service, user: Option<String>) {
         let i = slot(service);
         let s = &mut self.scrobble;
-        s.needs_reconnect[i] = false;
         s.last_error[i] = None;
-        s.queue.clear(service);
-        s.queue.save();
+        if std::mem::take(&mut s.needs_reconnect[i]) {
+            self.st.scrobble.kept_for[i] = user;
+        } else {
+            s.queue.clear(service);
+            s.queue.save();
+        }
         self.mark_dirty();
     }
 
@@ -424,8 +450,8 @@ impl Aurora {
     fn lastfm_disconnect(&mut self, cx: &mut Context<Self>) {
         self.scrobble.lfm_session = None;
         self.scrobble.lfm_token = None;
-        self.st.scrobble.lastfm_user = None;
-        self.scrobble_disconnected(Service::LastFm);
+        let user = self.st.scrobble.lastfm_user.take();
+        self.scrobble_disconnected(Service::LastFm, user);
         store_secret(secrets::LASTFM_SESSION, None, cx);
     }
 

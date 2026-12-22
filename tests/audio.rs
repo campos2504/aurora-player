@@ -113,6 +113,27 @@ fn gapless_advances_without_ending() {
     assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
 }
 
+/// O mixer do rodio não relê a taxa na emenda: outra taxa precisa de um `load` novo.
+#[test]
+fn gapless_refuses_a_different_sample_rate() {
+    let Some(mut engine) = engine() else { return };
+    let a = write_wav("rate-a", 0.5, 0.3);
+    let b = write_wav("rate-b", 0.5, 0.3);
+    let mut data = std::fs::read(&b).unwrap();
+    data[24..28].copy_from_slice(&48_000u32.to_le_bytes());
+    data[28..32].copy_from_slice(&96_000u32.to_le_bytes());
+    std::fs::write(&b, data).unwrap();
+    engine.load(&a, Duration::ZERO, false, None).unwrap();
+    assert!(!engine.queue_gapless(&b, None).unwrap());
+    assert_eq!(wait_event(&mut engine, 3), Some(EngineEvent::Ended));
+    // Depois de um crossfade, vale o formato da faixa que entrou.
+    engine.load(&a, Duration::ZERO, false, None).unwrap();
+    engine.crossfade_to(&b, 0.1, None).unwrap();
+    assert!(!engine.queue_gapless(&a, None).unwrap());
+    assert!(engine.queue_gapless(&b, None).unwrap());
+    engine.stop();
+}
+
 #[test]
 fn crossfade_switches_tracks() {
     let Some(mut engine) = engine() else { return };

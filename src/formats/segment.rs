@@ -83,10 +83,9 @@ impl<S: Source> Iterator for Segment<S> {
 
 impl<S: Source> Source for Segment<S> {
     fn current_span_len(&self) -> Option<usize> {
-        match (self.inner.current_span_len(), self.samples_left) {
-            (Some(span), Some(left)) => Some(span.min(left as usize)),
-            (span, _) => span,
-        }
+        // Sem limitar ao que falta do trecho: `Some(0)` diz ao rodio que a fonte acabou e ele lê o
+        // formato da seguinte na fila (o aviso de término, mono), estalando na emenda das faixas.
+        self.inner.current_span_len()
     }
 
     super::delegate_source!(inner: channels, sample_rate);
@@ -132,6 +131,13 @@ mod tests {
         assert_eq!(out[0], 1000.0);
         assert_eq!(out[1], -1000.0);
         assert_eq!(out[out.len() - 2], 2499.0);
+    }
+
+    #[test]
+    fn finished_segment_does_not_report_an_empty_span() {
+        let mut seg = Segment::new(ramp(3000), Duration::ZERO, Some(Duration::from_millis(1000))).unwrap();
+        while seg.next().is_some() {}
+        assert_ne!(seg.current_span_len(), Some(0), "o rodio leria o formato da fonte seguinte");
     }
 
     #[test]

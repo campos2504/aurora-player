@@ -291,7 +291,7 @@ fn set_text(tag: &mut Tag, field: Field, value: &str) -> Result<(), WriteError> 
     Ok(())
 }
 
-/// Grava as mudanças no arquivo (no lugar, pela tag principal do formato; cria uma se faltar).
+/// Grava as mudanças no arquivo (pela tag principal do formato; cria uma se faltar).
 pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), WriteError> {
     if edit.is_empty() {
         return Ok(());
@@ -345,7 +345,47 @@ pub fn write_tags(path: &Path, edit: &TagEdit) -> Result<(), WriteError> {
             }
         }
     }
-    tag.save_to_path(path, WriteOptions::default()).map_err(|e| classify(&e))
+    replace_file(path, |target| tag.save_to_path(target, WriteOptions::default()).map_err(|e| classify(&e)))
+}
+
+/// Altera uma cópia ao lado e a põe no lugar do arquivo: gravar tags reescreve o áudio, e uma
+/// interrupção no meio (app fechado, queda de energia) deixaria a música corrompida.
+/// Sem permissão para criar arquivos na pasta, altera o próprio arquivo.
+fn replace_file(path: &Path, write: impl Fn(&Path) -> Result<(), WriteError>) -> Result<(), WriteError> {
+    // Um link simbólico continua sendo link: quem muda é o arquivo de verdade.
+    let real = fs::canonicalize(path).map_err(|e| classify(&e))?;
+    // A extensão não é de áudio, para a varredura e o observador ignorarem a cópia.
+    // Nome curto: somado ao original, poderia passar do limite do sistema de arquivos.
+    static NEXT: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let temp = real.with_file_name(format!(".aurora-{}-{n}.aurora-tmp", std::process::id()));
+    if let Err(err) = fs::copy(&real, &temp) {
+        let _ = fs::remove_file(&temp);
+        return match err.kind() {
+            std::io::ErrorKind::PermissionDenied => write(&real),
+            _ => Err(classify(&err)),
+        };
+    }
+    let prepared = write(&temp).and_then(|()| {
+        // No Windows, sincronizar exige o arquivo aberto para escrita.
+        let synced = fs::OpenOptions::new().write(true).open(&temp).and_then(|f| f.sync_all());
+        synced.map_err(|e| classify(&e))
+    });
+    let renamed = match prepared {
+        Ok(()) => fs::rename(&temp, &real),
+        Err(err) => {
+            let _ = fs::remove_file(&temp);
+            return Err(err);
+        }
+    };
+    renamed.or_else(|err| {
+        let _ = fs::remove_file(&temp);
+        match err.kind() {
+            // Pasta compartilhada que só deixa o dono trocar o arquivo, embora ele aceite escrita.
+            std::io::ErrorKind::PermissionDenied if !cfg!(windows) => write(&real),
+            _ => Err(classify(&err)),
+        }
+    })
 }
 
 /// Resumo de uma gravação em lote para o aviso: "3 de 4 arquivos salvos; 1 somente leitura".
@@ -914,6 +954,23 @@ pub(crate) mod tests {
             }
             roundtrip(&path);
         }
+    }
+
+    #[test]
+    fn failed_write_keeps_the_original_file() {
+        let dir = temp_dir("tag-safe");
+        let path = dir.join(format!("{}.wav", "a".repeat(245)));
+        fs::write(&path, b"original").unwrap();
+        let result = replace_file(&path, |target| {
+            fs::write(target, b"pela metade").unwrap();
+            Err(WriteError::Failed("interrompido".into()))
+        });
+        assert!(result.is_err());
+        assert_eq!(fs::read(&path).unwrap(), b"original");
+        replace_file(&path, |target| fs::write(target, b"nova").map_err(|e| classify(&e))).unwrap();
+        assert_eq!(fs::read(&path).unwrap(), b"nova");
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1, "a cópia temporária não pode sobrar");
+        let _ = fs::remove_dir_all(&dir);
     }
 
     #[test]

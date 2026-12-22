@@ -2,7 +2,9 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, ClickEvent, Context, Div, FontWeight, SharedString, div, prelude::*, px, uniform_list};
+use gpui::{
+    AnyElement, ClickEvent, Context, Div, FontWeight, MouseButton, SharedString, div, prelude::*, px, uniform_list,
+};
 
 use super::{drop_indicator, selection_mark};
 use crate::assets::Icon;
@@ -275,6 +277,8 @@ impl Aurora {
         let more = icon_button(("more", idx.index()), Icon::More, 15.0, theme.text_muted, &theme)
             .when(self.layout.compact, |el| el.w(px(36.0)).h(px(TOUCH)).rounded(px(12.0)))
             .when(!self.layout.compact, |el| el.size(px(32.0)))
+            // O segundo de dois cliques rápidos não pode contar como duplo clique na linha.
+            .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
             .on_click(cx.listener(move |this, ev: &ClickEvent, _, cx| {
                 this.open_row_menu(row, ev.position(), cx);
                 cx.stop_propagation();
@@ -339,6 +343,7 @@ impl Aurora {
                     &theme,
                 )
                 .size(px(32.0))
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
                 .on_click(cx.listener(move |this, _: &ClickEvent, _, cx| {
                     this.toggle_favorite(idx);
                     cx.stop_propagation();

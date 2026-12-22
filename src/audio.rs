@@ -12,6 +12,7 @@ use std::time::{Duration, Instant};
 
 use anyhow::{Result, anyhow};
 use rodio::mixer::Mixer;
+use rodio::queue::SourcesQueueOutput;
 use rodio::{ChannelCount, MixerDeviceSink, Player, SampleRate, Source};
 
 use crate::dsp::{Analyzer, DspParams, Fader, Processor};
@@ -103,6 +104,67 @@ pub enum EngineEvent {
 struct Deck {
     player: Player,
     fader: Arc<Fader>,
+    /// Saída da fila, guardada até a primeira faixa entrar (ver [`Deck::connect`]).
+    output: Option<SourcesQueueOutput>,
+}
+
+impl Deck {
+    fn new() -> Self {
+        let (player, output) = Player::new();
+        Self { player, fader: Arc::new(Fader::new(1.0)), output: Some(output) }
+    }
+
+    /// Liga o deck ao mixer (só na primeira vez). O mixer fixa a taxa e os canais no instante em
+    /// que recebe a fila: vazia, ela se diz mono em 48 kHz e as primeiras ~512 amostras da faixa
+    /// sairiam nesse formato (um estalo). Por isso, chame só depois do primeiro `append`, já com
+    /// volume, pausa e fader definidos: ao converter a taxa, ele lê o começo da faixa aqui mesmo.
+    fn connect(&mut self, mixer: &Mixer) {
+        if let Some(output) = self.output.take() {
+            mixer.add(WholeFrames(output));
+        }
+    }
+}
+
+/// Fila do deck com blocos de quadros inteiros. Antes da primeira amostra o rodio anuncia um bloco
+/// de 512, que não é múltiplo de 6: em 5.1 o mixer cortaria um quadro ao meio e os canais ficariam
+/// trocados pelo resto da faixa. Em mono e estéreo nada muda.
+struct WholeFrames(SourcesQueueOutput);
+
+impl Iterator for WholeFrames {
+    type Item = rodio::Sample;
+
+    #[inline]
+    fn next(&mut self) -> Option<Self::Item> {
+        self.0.next()
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        self.0.size_hint()
+    }
+}
+
+impl Source for WholeFrames {
+    fn channels(&self) -> ChannelCount {
+        self.0.channels()
+    }
+
+    fn sample_rate(&self) -> SampleRate {
+        self.0.sample_rate()
+    }
+
+    fn total_duration(&self) -> Option<Duration> {
+        self.0.total_duration()
+    }
+
+    fn current_span_len(&self) -> Option<usize> {
+        let channels = self.0.channels().get() as usize;
+        // Um bloco menor que um quadro (fonte truncada) passa como está: zero significaria "acabou".
+        self.0.current_span_len().map(|len| if len > channels { len - len % channels } else { len })
+    }
+
+    fn try_seek(&mut self, pos: Duration) -> Result<(), rodio::source::SeekError> {
+        self.0.try_seek(pos)
+    }
 }
 
 #[derive(Clone)]
@@ -198,12 +260,13 @@ impl AudioEngine {
         }
     }
 
-    /// Liga os decks a `mixer` (e o batimento que prova que a thread de áudio está viva).
+    /// Cria os decks de `mixer` (cada um é ligado ao receber uma faixa) e liga o batimento que prova
+    /// que a thread de áudio está viva.
     fn attach(&mut self, mixer: Mixer, format: (ChannelCount, SampleRate)) {
         self.heartbeat.store(0, Ordering::Relaxed);
         self.opened_at = Instant::now();
         mixer.add(Heartbeat::new(format, self.heartbeat.clone(), self.epoch));
-        self.decks = (0..2).map(|_| Deck { player: Player::connect_new(&mixer), fader: Arc::new(Fader::new(1.0)) }).collect();
+        self.decks = (0..2).map(|_| Deck::new()).collect();
         self.mixer = Some(mixer);
     }
 
@@ -211,10 +274,8 @@ impl AudioEngine {
     /// (`sleep_until_end`) e trava a interface para sempre se o dispositivo morreu. Trocar o
     /// `Player` por um novo só marca o antigo como parado (o `Drop` dele não espera nada).
     fn reset_deck(&mut self, deck: usize) {
-        let Some(mixer) = &self.mixer else { return };
         if let Some(d) = self.decks.get_mut(deck) {
-            d.player = Player::connect_new(mixer);
-            d.fader.set(1.0);
+            *d = Deck::new();
         }
     }
 
@@ -340,9 +401,9 @@ impl AudioEngine {
         formats::open(media)
     }
 
-    /// Coloca a faixa no fim da fila do deck, seguida do aviso de término.
-    fn append(&mut self, deck: usize, media: &Media, gain_db: Option<f32>) -> Result<Item> {
-        let decoder = Self::decode(media)?;
+    /// Coloca a faixa no fim da fila do deck, seguida do aviso de término. Num deck recém-criado
+    /// ela só toca depois de [`Self::connect_deck`].
+    fn append(&mut self, deck: usize, decoder: BoxedSource, gain_db: Option<f32>) -> Item {
         let duration = decoder.total_duration().filter(|d| !d.is_zero());
         let generation = self.next_generation;
         self.next_generation += 1;
@@ -364,7 +425,13 @@ impl AudioEngine {
         d.player.append(rodio::source::EmptyCallback::new(Box::new(move || {
             finished.fetch_max(generation, Ordering::AcqRel);
         })));
-        Ok(Item { generation, cancelled, duration, progress })
+        Item { generation, cancelled, duration, progress }
+    }
+
+    fn connect_deck(&mut self, deck: usize) {
+        if let Some((mixer, d)) = self.mixer.as_ref().zip(self.decks.get_mut(deck)) {
+            d.connect(mixer);
+        }
     }
 
     fn deck(&self) -> Option<&Deck> {
@@ -380,7 +447,8 @@ impl AudioEngine {
     pub fn load(&mut self, media: impl Into<Media>, start: Duration, paused: bool, gain_db: Option<f32>) -> Result<()> {
         let media = &media.into();
         // Decodifica antes de parar o que está tocando: se o arquivo falhar, nada muda.
-        let format = source_format(&Self::decode(media)?);
+        let decoder = Self::decode(media)?;
+        let format = source_format(&decoder);
         self.track_format = Some(format);
         // Bit-perfect: reabre o stream na taxa nativa da faixa (sem reamostragem).
         if self.bit_perfect && self.opened_for != Some(format) {
@@ -397,34 +465,42 @@ impl AudioEngine {
         self.cancel_queued();
         self.analyzer.clear();
         let deck = self.active;
-        let item = self.append(deck, media, gain_db)?;
+        let item = self.append(deck, decoder, gain_db);
         self.current = Some(item);
+        let seek = start > Duration::from_millis(500) && self.stream_alive();
         let player = &self.decks[deck].player;
         player.set_volume(self.player_volume());
-        if start > Duration::from_millis(500) && self.stream_alive() {
+        // Com busca, entra pausado: o começo do arquivo não pode soar antes de chegar à posição.
+        if paused || seek {
+            player.pause();
+        }
+        self.connect_deck(deck);
+        let player = &self.decks[deck].player;
+        if seek {
+            // Só depois de ligado: quem responde à busca é a thread de áudio.
             Self::seek_player(player, start);
         }
-        if paused {
-            player.pause();
-        } else {
+        if !paused {
             player.play();
         }
         Ok(())
     }
 
     /// Enfileira a próxima faixa no deck ativo para tocar sem nenhuma pausa.
-    /// `false` quando não dá para emendar: no modo bit-perfect, uma faixa com outra taxa precisa
-    /// reabrir o stream, então a troca acontece normalmente no fim (com `load`).
+    /// `false` quando não dá para emendar uma faixa com outra taxa ou outros canais: o mixer do
+    /// rodio só relê o formato no fim de cada bloco (depois de DSD, nunca) e ela tocaria na
+    /// velocidade errada; no bit-perfect, o stream precisa reabrir. A troca é feita no fim, com `load`.
     pub fn queue_gapless(&mut self, media: impl Into<Media>, gain_db: Option<f32>) -> Result<bool> {
         let media = &media.into();
         if self.current.is_none() || self.queued.is_some() {
             return Ok(true);
         }
-        if self.bit_perfect && Some(source_format(&Self::decode(media)?)) != self.track_format {
+        let decoder = Self::decode(media)?;
+        if Some(source_format(&decoder)) != self.track_format {
             return Ok(false);
         }
         let deck = self.active;
-        self.queued = Some(self.append(deck, media, gain_db)?);
+        self.queued = Some(self.append(deck, decoder, gain_db));
         Ok(true)
     }
 
@@ -438,15 +514,17 @@ impl AudioEngine {
         if self.decks.len() < 2 || self.bit_perfect {
             return self.load(media, Duration::ZERO, false, gain_db);
         }
+        let decoder = Self::decode(&media)?;
+        self.track_format = Some(source_format(&decoder));
         let old = self.active;
         let new = 1 - old;
         self.reset_deck(new);
         self.decks[new].fader.set(0.0);
-        let item = self.append(new, &media, gain_db)?;
+        let item = self.append(new, decoder, gain_db);
         let incoming = &self.decks[new];
         incoming.player.set_volume(self.player_volume());
-        incoming.player.play();
         incoming.fader.fade_to(1.0, secs);
+        self.connect_deck(new);
 
         // Curva de potência constante aproximada: quem sai desce um pouco mais devagar.
         self.decks[old].fader.fade_to(0.0, secs * 1.1);
@@ -695,6 +773,151 @@ mod tests {
             let _ = tx.send(());
         });
         rx.recv_timeout(Duration::from_secs(5)).is_ok()
+    }
+
+    const LEFT: f32 = 0.5;
+    const RIGHT: f32 = -0.25;
+
+    /// WAV estéreo de 16 bits; `frame` diz os dois canais de cada quadro.
+    fn stereo_wav(name: &str, rate: u32, frames: u32, frame: impl Fn(u32) -> (f32, f32)) -> std::path::PathBuf {
+        wav_frames(name, rate, frames, |i| <[f32; 2]>::from(frame(i)))
+    }
+
+    fn wav_frames<const N: usize>(
+        name: &str,
+        rate: u32,
+        frames: u32,
+        frame: impl Fn(u32) -> [f32; N],
+    ) -> std::path::PathBuf {
+        let align = N as u32 * 2;
+        let path = std::env::temp_dir().join(format!("aurora-unit-{}-{name}.wav", std::process::id()));
+        let mut d = Vec::new();
+        d.extend_from_slice(b"RIFF");
+        d.extend_from_slice(&(36 + frames * align).to_le_bytes());
+        d.extend_from_slice(b"WAVEfmt ");
+        d.extend_from_slice(&16u32.to_le_bytes());
+        d.extend_from_slice(&[1, 0, N as u8, 0]);
+        d.extend_from_slice(&rate.to_le_bytes());
+        d.extend_from_slice(&(rate * align).to_le_bytes());
+        d.extend_from_slice(&[align as u8, 0, 16, 0]);
+        d.extend_from_slice(b"data");
+        d.extend_from_slice(&(frames * align).to_le_bytes());
+        for i in 0..frames {
+            for v in frame(i) {
+                d.extend_from_slice(&((v * 32768.0) as i16).to_le_bytes());
+            }
+        }
+        std::fs::write(&path, d).unwrap();
+        path
+    }
+
+    /// Motor ligado a um mixer estéreo que o próprio teste consome, amostra por amostra.
+    fn engine_with_mixer(rate: u32) -> (AudioEngine, rodio::mixer::MixerSource) {
+        let format = (NonZero::new(2).unwrap(), NonZero::new(rate).unwrap());
+        let (mixer, source) = rodio::mixer::mixer(format.0, format.1);
+        let mut engine = AudioEngine::without_stream(None, false);
+        engine.attach(mixer, format);
+        (engine, source)
+    }
+
+    fn frames(source: &mut rodio::mixer::MixerSource, n: usize) -> Vec<(f32, f32)> {
+        (0..n).map(|_| (source.next().unwrap(), source.next().unwrap())).collect()
+    }
+
+    /// O mixer fixa taxa e canais ao receber a fila; se ela chega vazia (mono, 48 kHz), o começo
+    /// de uma faixa estéreo sai com os canais embaralhados e na velocidade errada.
+    #[test]
+    fn track_starts_with_its_own_channels_and_rate() {
+        let silent = stereo_wav("start-silent", 48_000, 48_000, |_| (0.0, 0.0));
+        for output in [48_000, 44_100] {
+            for rate in [48_000, 44_100] {
+                let path = stereo_wav(&format!("start-{output}-{rate}"), rate, rate / 2, |_| (LEFT, RIGHT));
+                let (mut engine, mut source) = engine_with_mixer(output);
+                // Volume menor que 1: a primeira amostra já tem que sair com ele.
+                engine.set_volume(0.5);
+                let gain = perceptual(0.5);
+                let check = |got: Vec<(f32, f32)>, what: &str| {
+                    for (i, (l, r)) in got.into_iter().enumerate() {
+                        assert!(
+                            (l - LEFT * gain).abs() < 1e-3 && (r - RIGHT * gain).abs() < 1e-3,
+                            "{what}, faixa {rate} Hz em saída {output} Hz, quadro {i}: ({l}, {r})"
+                        );
+                    }
+                };
+                engine.load(&path, Duration::ZERO, false, None).unwrap();
+                check(frames(&mut source, 2000), "load");
+                // Troca seca no meio de outra faixa (muda, porque a antiga ainda soa por até 5 ms).
+                engine.load(&silent, Duration::ZERO, false, None).unwrap();
+                frames(&mut source, 2000);
+                engine.load(&path, Duration::ZERO, false, None).unwrap();
+                check(frames(&mut source, 2000), "segundo load");
+            }
+        }
+    }
+
+    #[test]
+    fn surround_track_keeps_its_front_channels() {
+        let path = wav_frames("surround", 48_000, 24_000, |_| [LEFT, RIGHT, 0.1, 0.05, -0.1, -0.05]);
+        for output in [48_000, 44_100] {
+            let (mut engine, mut source) = engine_with_mixer(output);
+            engine.load(&path, Duration::ZERO, false, None).unwrap();
+            for (i, (l, r)) in frames(&mut source, 20_000).into_iter().enumerate() {
+                assert!(
+                    (l - LEFT).abs() < 1e-3 && (r - RIGHT).abs() < 1e-3,
+                    "saída {output} Hz, quadro {i}: ({l}, {r})"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn crossfade_starts_with_the_right_channels() {
+        let silent = stereo_wav("xf-silent", 48_000, 48_000, |_| (0.0, 0.0));
+        let path = stereo_wav("xf-in", 48_000, 48_000, |_| (LEFT, RIGHT));
+        let (mut engine, mut source) = engine_with_mixer(48_000);
+        engine.load(&silent, Duration::ZERO, false, None).unwrap();
+        frames(&mut source, 1000);
+        engine.crossfade_to(&path, 0.1, None).unwrap();
+        let got = frames(&mut source, 6000);
+        for (i, (l, r)) in got.iter().enumerate() {
+            assert!((l * RIGHT - r * LEFT).abs() < 1e-3 && *l >= 0.0, "quadro {i}: ({l}, {r})");
+        }
+        assert!(got[0].0 < 0.01, "a faixa que entra parte do silêncio: {:?}", got[0]);
+        assert!((got[5999].0 - LEFT).abs() < 1e-3, "o fade terminou: {:?}", got[5999]);
+    }
+
+    #[test]
+    fn paused_load_is_silent_and_resumes_from_the_first_sample() {
+        let path = stereo_wav("paused", 48_000, 4_800, |i| if i < 100 { (LEFT, RIGHT) } else { (0.1, 0.1) });
+        let (mut engine, mut source) = engine_with_mixer(48_000);
+        engine.load(&path, Duration::ZERO, true, None).unwrap();
+        assert!(frames(&mut source, 2000).iter().all(|f| *f == (0.0, 0.0)));
+        engine.play();
+        let got = frames(&mut source, 2000);
+        assert_eq!(got.iter().filter(|f| (f.0 - LEFT).abs() < 1e-3 && (f.1 - RIGHT).abs() < 1e-3).count(), 100);
+    }
+
+    /// Retomar no meio: o começo do arquivo não pode vazar antes da busca.
+    #[test]
+    fn load_with_start_never_plays_the_beginning() {
+        let path = stereo_wav("resume", 48_000, 96_000, |i| if i < 24_000 { (LEFT, LEFT) } else { (0.1, 0.1) });
+        let (mut engine, mut source) = engine_with_mixer(48_000);
+        let stop = Arc::new(AtomicBool::new(false));
+        let stopped = stop.clone();
+        let audio = std::thread::spawn(move || {
+            let mut peak = 0.0f32;
+            while !stopped.load(Ordering::Relaxed) {
+                peak = source.by_ref().take(256).fold(peak, |p, s| p.max(s.abs()));
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            peak
+        });
+        engine.load(&path, Duration::from_secs(1), false, None).unwrap();
+        std::thread::sleep(Duration::from_millis(100));
+        assert!(engine.position() >= Duration::from_secs(1), "{:?}", engine.position());
+        stop.store(true, Ordering::Relaxed);
+        let peak = audio.join().unwrap();
+        assert!((peak - 0.1).abs() < 0.01, "pico {peak}");
     }
 
     #[test]

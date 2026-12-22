@@ -157,22 +157,40 @@ pub fn export_m3u(path: &Path, entries: &[(PathBuf, String, u64)]) -> std::io::R
 
 /// Lê M3U/M3U8 (caminhos relativos são resolvidos a partir da pasta do arquivo).
 pub fn import_m3u(path: &Path) -> std::io::Result<Vec<PathBuf>> {
-    let text = fs::read_to_string(path)?;
+    // M3U antigos costumam ser Latin-1.
+    let text =
+        String::from_utf8(fs::read(path)?).unwrap_or_else(|e| e.into_bytes().iter().map(|&b| b as char).collect());
     let base = path.parent().map(Path::to_path_buf).unwrap_or_default();
     Ok(text
+        .trim_start_matches('\u{feff}')
         .lines()
         .map(str::trim)
         .filter(|l| !l.is_empty() && !l.starts_with('#'))
-        .map(|l| {
-            let p = entry_path(l);
-            if p.is_absolute() { p } else { base.join(p) }
-        })
+        // Rádios e outros endereços da internet não são arquivos.
+        .filter(|l| l.starts_with("file://") || !l.contains("://"))
+        .map(|l| normalize(&base.join(entry_path(l))))
         .collect())
+}
+
+/// Resolve `.` e `..` sem consultar o disco, para o caminho bater com o da biblioteca.
+fn normalize(path: &Path) -> PathBuf {
+    use std::path::Component;
+    let mut out = PathBuf::new();
+    for c in path.components() {
+        match c {
+            Component::CurDir => {}
+            Component::ParentDir if matches!(out.components().next_back(), Some(Component::Normal(_))) => {
+                out.pop();
+            }
+            c => out.push(c),
+        }
+    }
+    out
 }
 
 /// Converte uma linha de M3U em caminho. Aceita caminhos comuns e URIs `file://`
 /// (com `%20` etc.); no Windows, `file:///C:/x` vira `C:/x`, não `/C:/x`.
-fn entry_path(line: &str) -> PathBuf {
+pub fn entry_path(line: &str) -> PathBuf {
     let Some(uri) = line.strip_prefix("file://") else { return PathBuf::from(line) };
     // `file://localhost/caminho` também é válido.
     let uri = uri.strip_prefix("localhost").unwrap_or(uri);
@@ -188,10 +206,11 @@ fn percent_decode(s: &str) -> String {
     let mut i = 0;
     while i < bytes.len() {
         if bytes[i] == b'%'
-            && i + 2 < bytes.len()
-            && let Ok(b) = u8::from_str_radix(&s[i + 1..i + 3], 16)
+            // Pelos bytes: `&s[i + 1..i + 3]` entraria em pânico no meio de um caractere acentuado.
+            && let Some(&[hi, lo]) = bytes.get(i + 1..i + 3)
+            && let (Some(hi), Some(lo)) = ((hi as char).to_digit(16), (lo as char).to_digit(16))
         {
-            out.push(b);
+            out.push((hi * 16 + lo) as u8);
             i += 3;
             continue;
         }
@@ -204,6 +223,19 @@ fn percent_decode(s: &str) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn m3u_from_other_players() {
+        let dir = std::env::temp_dir().join(format!("aurora-m3u-ext-{}", std::process::id()));
+        let lists = dir.join("Playlists");
+        fs::create_dir_all(&lists).unwrap();
+        let file = lists.join("x.m3u8");
+        fs::write(&file, "\u{feff}#EXTM3U\r\n../Rock/x.mp3\r\nhttp://radio/ao-vivo\r\n./y.mp3\r\n").unwrap();
+        assert_eq!(import_m3u(&file).unwrap(), vec![dir.join("Rock").join("x.mp3"), lists.join("y.mp3")]);
+        fs::write(&file, b"Can\xe7\xe3o.mp3\n").unwrap();
+        assert_eq!(import_m3u(&file).unwrap(), vec![lists.join("Canção.mp3")]);
+        let _ = fs::remove_dir_all(&dir);
+    }
 
     #[test]
     fn m3u_roundtrip() {
@@ -240,6 +272,7 @@ mod tests {
     fn percent_decoding() {
         assert_eq!(percent_decode("a%20b%C3%A7"), "a bç");
         assert_eq!(percent_decode("100%"), "100%");
+        assert_eq!(percent_decode("100%aé"), "100%aé");
     }
 
     #[test]

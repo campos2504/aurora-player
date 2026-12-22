@@ -36,28 +36,24 @@ impl CastState {
         Ok(())
     }
 
-    /// Aplica os eventos de descoberta; devolve os ids de aparelhos que sumiram.
-    pub fn poll_discovery(&mut self) -> (bool, Vec<String>) {
-        let Some(discovery) = &self.discovery else { return (false, Vec::new()) };
+    /// Aplica os eventos de descoberta; `true` se a lista de aparelhos pode ter mudado.
+    pub fn poll_discovery(&mut self) -> bool {
+        let Some(discovery) = &self.discovery else { return false };
         let events = discovery.poll();
         let changed = !events.is_empty();
-        let mut removed = Vec::new();
         for ev in events {
             match ev {
                 DiscoveryEvent::Found(d) => match self.devices.iter_mut().find(|x| x.id == d.id) {
                     Some(existing) => *existing = d,
                     None => self.devices.push(d),
                 },
-                DiscoveryEvent::Removed(id) => {
-                    self.devices.retain(|d| d.id != id);
-                    removed.push(id);
-                }
+                DiscoveryEvent::Removed(id) => self.devices.retain(|d| d.id != id),
             }
         }
         if changed {
             self.devices.sort_by_key(|d| d.name.to_lowercase());
         }
-        (changed, removed)
+        changed
     }
 
     /// Servidor de mídia escutando em `ip` (o endereço local que alcança o aparelho).

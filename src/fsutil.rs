@@ -125,8 +125,13 @@ pub struct Unreadable {
 /// Lê `path` como JSON. Arquivo ausente: padrão, sem aviso. Ilegível: o arquivo vai para
 /// `nome.corrupt-<unix>` (para a próxima gravação não apagá-lo) e volta o padrão com o motivo.
 pub fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Path) -> (T, Option<Unreadable>) {
-    let Ok(data) = fs::read(path) else { return (T::default(), None) };
-    match serde_json::from_slice(&data) {
+    // Existe mas não abriu (permissão, E/S): também vai para o lado, senão a próxima gravação o apagaria.
+    let parsed = match fs::read(path) {
+        Ok(data) => serde_json::from_slice(&data).map_err(|e| e.to_string()),
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return (T::default(), None),
+        Err(err) => Err(err.to_string()),
+    };
+    match parsed {
         Ok(value) => (value, None),
         Err(err) => {
             let saved_as = quarantine(path);
@@ -135,7 +140,7 @@ pub fn load_json_or_default<T: serde::de::DeserializeOwned + Default>(path: &Pat
                 path.display(),
                 saved_as.as_ref().map(|p| format!(" · cópia em {}", p.display())).unwrap_or_default()
             );
-            (T::default(), Some(Unreadable { error: err.to_string(), saved_as }))
+            (T::default(), Some(Unreadable { error: err, saved_as }))
         }
     }
 }

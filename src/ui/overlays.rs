@@ -378,6 +378,7 @@ impl Aurora {
                         (None, 0) => None,
                         (None, m) => Some(SleepTimer::At(Instant::now() + Duration::from_secs(m * 60))),
                     };
+                    this.queue_changed();
                     if let Some(s) = this.playback.sleep {
                         this.notify_toast(match s {
                             SleepTimer::EndOfTrack => "A reprodução para ao fim desta faixa".to_string(),

@@ -149,6 +149,10 @@ impl Aurora {
             cx.notify();
             return;
         }
+        if self.refuse_loose(&tracks) {
+            cx.notify();
+            return;
+        }
         let mut seen = std::collections::HashSet::new();
         let picked: Vec<&Track> =
             tracks.iter().filter_map(|&i| self.track(i)).filter(|t| seen.insert(t.path.clone())).collect();

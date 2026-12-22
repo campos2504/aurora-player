@@ -52,6 +52,9 @@ jobs:
   windows:
     name: Windows (x64)
     runs-on: windows-latest
+    env:
+      # Runtime do C dentro do .exe: sem isso o app não abre num Windows sem o VC++ Redistributable.
+      RUSTFLAGS: -C target-feature=+crt-static
     steps:
       - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable

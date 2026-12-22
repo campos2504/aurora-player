@@ -231,10 +231,11 @@ impl<T: Copy + PartialEq> Queue<T> {
 
     /// Remapeia índices após a biblioteca ser reconstruída.
     pub fn remap(&mut self, map: impl Fn(T) -> Option<T>) {
-        let current = self.current().and_then(&map);
+        // Pela posição, não pela faixa: ela pode aparecer mais de uma vez na fila.
+        self.pos = self.pos.filter(|_| self.current().and_then(&map).is_some());
+        self.pos = self.pos.map(|p| self.items[..p].iter().filter(|&&i| map(i).is_some()).count());
         self.items = self.items.iter().filter_map(|&i| map(i)).collect();
         self.original = self.original.iter().filter_map(|&i| map(i)).collect();
-        self.pos = current.and_then(|c| self.items.iter().position(|&i| i == c));
     }
 }
 
@@ -263,6 +264,7 @@ pub fn move_order(len: usize, indices: &[usize], to: usize) -> Vec<usize> {
 
 /// Novas posições dos `indices` numa ordem produzida por [`move_order`].
 pub fn moved_positions(order: &[usize], indices: &[usize]) -> Vec<usize> {
+    let indices: std::collections::HashSet<usize> = indices.iter().copied().collect();
     order.iter().enumerate().filter(|(_, i)| indices.contains(i)).map(|(p, _)| p).collect()
 }
 
@@ -279,6 +281,16 @@ mod tests {
     use super::*;
 
     type Queue = super::Queue<usize>;
+
+    #[test]
+    fn remap_keeps_position_with_repeated_tracks() {
+        let mut q = Queue::default();
+        q.restore(vec![1, 5, 2, 3, 4, 5], Some(5));
+        q.remap(|i| (i != 2).then_some(i * 10));
+        assert_eq!((q.items.clone(), q.pos), (vec![10, 50, 30, 40, 50], Some(4)));
+        q.remap(|i| (i != 50).then_some(i));
+        assert_eq!(q.pos, None);
+    }
 
     fn moved(v: &[char], indices: &[usize], to: usize) -> (String, Vec<usize>) {
         let mut v = v.to_vec();

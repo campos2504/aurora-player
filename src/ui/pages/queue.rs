@@ -2,7 +2,7 @@
 
 use std::ops::Range;
 
-use gpui::{AnyElement, Context, FontWeight, ScrollStrategy, div, prelude::*, px, uniform_list};
+use gpui::{AnyElement, Context, FontWeight, MouseButton, ScrollStrategy, div, prelude::*, px, uniform_list};
 
 use super::{drop_indicator, selection_mark};
 use crate::assets::Icon;
@@ -90,6 +90,8 @@ impl Aurora {
         let row_button = |id: &'static str, ic: Icon, enabled: bool| {
             icon_button((id, i), ic, 14.0, if enabled { theme.text_muted } else { theme.text_faint }, &theme)
                 .size(px(30.0))
+                // O segundo de dois cliques rápidos não pode contar como duplo clique na linha.
+                .on_mouse_down(MouseButton::Left, |_, _, cx| cx.stop_propagation())
         };
         self.list_row(("qrow", i), row, DragSource::Queue, cx, |this, row, cx| {
             if let Some(i) = this.playback.queue.jump(row.0) {

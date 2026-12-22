@@ -141,7 +141,9 @@ fn post(params: &[(String, String)]) -> Result<Value, SendError> {
     }
     match json {
         Some(v) if (200..300).contains(&status) => Ok(v),
-        _ => Err(SendError::Rejected(format!("Last.fm respondeu {status}"))),
+        Some(_) => Err(SendError::Rejected(format!("Last.fm respondeu {status}"))),
+        // Sem JSON não é resposta da API (proxy, portal de Wi-Fi…): recusar descartaria a fila.
+        None => Err(SendError::Retry(format!("Last.fm respondeu {status} sem JSON"))),
     }
 }
 

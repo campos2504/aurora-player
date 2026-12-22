@@ -5,6 +5,14 @@ use gpui::{Context, Div, Focusable, Stateful, prelude::*};
 use super::*;
 
 impl Aurora {
+    /// Há um diálogo aberto: os atalhos da lista não podem agir por trás dele.
+    fn dialog_open(&self) -> bool {
+        self.overlays.modal.is_some()
+            || self.tags.editor.is_some()
+            || self.smart.editor.is_some()
+            || self.smart.confirm_delete.is_some()
+    }
+
     /// Reprodução: tocar/pausar, faixas, busca na faixa, volume, aleatório e repetir.
     pub(super) fn with_playback_actions(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
         root.on_action(cx.listener(|this, _: &PlayPause, _, cx| this.toggle_play(cx)))
@@ -20,11 +28,11 @@ impl Aurora {
                 cx.notify()
             }))
             .on_action(cx.listener(|this, _: &VolumeUp, _, cx| {
-                this.set_volume(this.st.volume + 0.05);
+                this.set_volume(this.cast_volume().unwrap_or(this.st.volume) + 0.05);
                 cx.notify()
             }))
             .on_action(cx.listener(|this, _: &VolumeDown, _, cx| {
-                this.set_volume(this.st.volume - 0.05);
+                this.set_volume(this.cast_volume().unwrap_or(this.st.volume) - 0.05);
                 cx.notify()
             }))
             .on_action(cx.listener(|this, _: &ToggleMute, _, cx| {
@@ -43,6 +51,8 @@ impl Aurora {
 
     /// Navegação, biblioteca, seleção e janela.
     pub(super) fn with_app_actions(&self, root: Stateful<Div>, cx: &mut Context<Self>) -> Stateful<Div> {
+        #[cfg(target_os = "macos")]
+        let root = self.with_menu_actions(root, cx);
         root.on_action(cx.listener(|this, _: &FocusSearch, window, cx| {
             window.focus(&this.browse.search.input.focus_handle(cx), cx);
             this.browse.search.input.update(cx, |input, cx| input.select_all(window, cx));
@@ -100,7 +110,7 @@ impl Aurora {
         }))
         // Só com o foco na janela (não num campo de texto, que pode não tratar essas teclas).
         .on_action(cx.listener(|this, _: &SelectAll, window, cx| {
-            if this.focus.is_focused(window) {
+            if this.focus.is_focused(window) && !this.dialog_open() {
                 this.select_all(cx)
             }
         }))
@@ -108,9 +118,13 @@ impl Aurora {
         .on_action(cx.listener(|this, _: &SelectNext, _, cx| this.step_selection(1, false, cx)))
         .on_action(cx.listener(|this, _: &ExtendPrev, _, cx| this.step_selection(-1, true, cx)))
         .on_action(cx.listener(|this, _: &ExtendNext, _, cx| this.step_selection(1, true, cx)))
-        .on_action(cx.listener(|this, _: &PlaySelection, _, cx| this.play_selection(cx)))
+        .on_action(cx.listener(|this, _: &PlaySelection, _, cx| {
+            if !this.dialog_open() {
+                this.play_selection(cx)
+            }
+        }))
         .on_action(cx.listener(|this, _: &RemoveSelection, window, cx| {
-            if this.focus.is_focused(window) {
+            if this.focus.is_focused(window) && !this.dialog_open() {
                 this.remove_selection(cx)
             }
         }))

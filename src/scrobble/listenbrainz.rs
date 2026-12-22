@@ -107,8 +107,10 @@ fn submit(token: &str, body: &Value) -> Result<(), SendError> {
     match status {
         200..=299 => Ok(()),
         401 | 403 => Err(SendError::Auth(error_message(&text, status))),
-        s if is_transient_status(s) => Err(SendError::Retry(error_message(&text, status))),
-        _ => Err(SendError::Rejected(error_message(&text, status))),
+        // Só estes dizem que o conteúdo é inválido; o resto (404 de um proxy etc.) espera, porque
+        // um item recusado sai da fila.
+        400 | 413 => Err(SendError::Rejected(error_message(&text, status))),
+        _ => Err(SendError::Retry(error_message(&text, status))),
     }
 }
 

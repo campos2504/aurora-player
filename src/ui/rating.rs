@@ -20,6 +20,9 @@ impl Aurora {
 
     /// Define a avaliação das faixas (0 remove).
     pub fn set_rating(&mut self, tracks: &[TrackIx], stars: u8) {
+        if self.refuse_loose(tracks) {
+            return;
+        }
         let stars = stars.min(5);
         for &i in tracks {
             let Some(path) = self.track(i).map(|t| t.path.clone()) else { continue };

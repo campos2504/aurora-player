@@ -182,10 +182,12 @@ impl Aurora {
             self.browse.history.iter().map(|&p| anchor(p, &self.store.library)).collect();
 
         let tracks = watch::merge_update(std::mem::take(&mut self.store.library.tracks), &update);
-        let lib = Library::from_tracks(tracks);
+        let mut lib = Library::from_tracks(tracks);
+        let loose = std::mem::take(&mut self.store.library.loose);
         let follow = |p: &PathBuf| renames.get(p).unwrap_or(p).clone();
         let queue_len = self.playback.queue.items.len();
-        self.remap_tracks(&TrackRemap::from_paths(&old_paths, &lib, follow));
+        self.remap_tracks(&TrackRemap::from_paths(&old_paths, &loose, &lib, follow));
+        lib.loose = loose;
         if self.browse.page == Page::Queue && self.playback.queue.items.len() != queue_len {
             self.browse.selection.clear();
         }

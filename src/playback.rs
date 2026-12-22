@@ -109,6 +109,8 @@ pub struct PlaybackConfig {
     pub crossfade_secs: f32,
     pub crossfade_skip_album: bool,
     pub bit_perfect: bool,
+    /// Velocidade da reprodução (1.0 no bit-perfect).
+    pub speed: f32,
 }
 
 impl PlaybackConfig {
@@ -118,6 +120,7 @@ impl PlaybackConfig {
             crossfade_secs: st.crossfade_secs,
             crossfade_skip_album: st.crossfade_skip_album,
             bit_perfect: st.bit_perfect,
+            speed: if st.bit_perfect { 1.0 } else { st.speed },
         }
     }
 }
@@ -235,25 +238,29 @@ impl<O: Output> Playback<O> {
         }
         let remaining = duration.saturating_sub(self.position_ms());
         // Longe do fim não há nada a preparar: evita clonar a fila a cada quadro.
-        let window_ms = (cfg.crossfade_secs * 1000.0).max(GAPLESS_WINDOW_MS as f32) as u64;
+        // O fade corre em tempo real e as posições em tempo da música: em 2×, um fade de 6 s
+        // consome 12 s da faixa.
+        let window_ms = (cfg.crossfade_secs * 1000.0 * cfg.speed).max(GAPLESS_WINDOW_MS as f32) as u64;
         if remaining > window_ms {
             return Vec::new();
         }
         let mut peek = self.queue.clone();
         let Some(next) = peek.next(false) else { return Vec::new() };
         let Some(next_track) = lib.get(next) else { return Vec::new() };
-        let same_album = lib.tracks[now].album_key() == next_track.album_key() && !next_track.album.is_empty();
+        let same_album =
+            !next_track.album.is_empty() && lib.get(now).is_some_and(|t| t.album_key() == next_track.album_key());
         // Bit-perfect não mistura duas faixas: só gapless.
         let cf = if cfg.bit_perfect { 0.0 } else { cfg.crossfade_secs };
+        let fade_ms = cf * 1000.0 * cfg.speed;
         let use_crossfade = cf > 0.0
             && !(cfg.crossfade_skip_album && same_album)
             && next != now
-            && duration as f32 > cf * 2500.0
-            && next_track.duration_ms as f32 > cf * 2500.0;
+            && duration as f32 > fade_ms * 2.5
+            && next_track.duration_ms as f32 > fade_ms * 2.5;
         let gain = loudness::normalization_gain(lib, cfg.normalization, next);
 
         if use_crossfade {
-            if remaining as f32 > cf * 1000.0 {
+            if remaining as f32 > fade_ms {
                 return Vec::new();
             }
             match self.output.crossfade_to(next_track.media(), cf, gain) {
@@ -284,10 +291,11 @@ impl<O: Output> Playback<O> {
 
     /// Chame depois de qualquer mudança na fila: se a próxima faixa já estava pré-carregada
     /// e deixou de ser a próxima, ela é descartada (e a transição será planejada de novo).
+    /// Também depois de mudar o timer de sono: "ao fim da faixa" não pode emendar a seguinte.
     pub fn queue_changed(&mut self) {
         if let Some(Transition::Gapless(planned)) = self.transition {
             let mut peek = self.queue.clone();
-            if peek.next(false) != Some(planned) {
+            if self.sleep == Some(SleepTimer::EndOfTrack) || peek.next(false) != Some(planned) {
                 self.output.cancel_queued();
                 self.transition = None;
             }
@@ -301,7 +309,13 @@ impl<O: Output> Playback<O> {
         if self.queue.current() != Some(idx)
             && let Some(p) = self.queue.items.iter().position(|&i| i == idx)
         {
-            self.queue.pos = Some(p);
+            if self.queue.shuffle && self.queue.pos == Some(0) {
+                // Deu a volta e reembaralhou numa ordem diferente da planejada: a pré-carregada
+                // vai para o começo, senão as que ficaram antes dela não tocariam neste ciclo.
+                self.queue.items.swap(0, p);
+            } else {
+                self.queue.pos = Some(p);
+            }
         }
         self.set_current(idx);
         vec![PlaybackEvent::TrackChanged { track: idx, start: Duration::ZERO, playing: true }]
@@ -325,6 +339,11 @@ impl<O: Output> Playback<O> {
     pub fn remap_tracks(&mut self, map: &TrackRemap) {
         self.queue.remap(|i| map.get(i));
         self.now = self.now.take().and_then(|n| map.get(n.track).map(|track| NowPlaying { track, ..n }));
+        if let Some(Transition::Gapless(i)) = self.transition
+            && map.get(i).is_none()
+        {
+            self.output.cancel_queued();
+        }
         self.transition = match self.transition {
             Some(Transition::Gapless(i)) => Some(map.get(i).map_or(Transition::Failed, Transition::Gapless)),
             other => other,
@@ -463,7 +482,50 @@ mod tests {
             crossfade_secs: crossfade,
             crossfade_skip_album: true,
             bit_perfect: false,
+            speed: 1.0,
         }
+    }
+
+    #[test]
+    fn end_of_track_timer_cancels_the_queued_track() {
+        let lib = library();
+        let mut pb = playing(&lib, &["a1", "a2"], 0);
+        pb.output.duration = Some(Duration::from_secs(60));
+        pb.output.position = Duration::from_secs(58);
+        pb.plan_transition(&lib, &cfg(0.0));
+        assert_eq!(pb.transition, Some(Transition::Gapless(ix(&lib, "a2"))));
+        pb.sleep = Some(SleepTimer::EndOfTrack);
+        pb.queue_changed();
+        assert_eq!(pb.transition, None);
+        assert!(pb.output.calls().contains(&"cancel".to_string()));
+        assert_eq!(pb.on_track_end(), TrackEnd::SleepStop);
+    }
+
+    #[test]
+    fn shuffled_wrap_plays_the_whole_queue_again() {
+        let tracks = (0..20).map(|i| Track { path: format!("/m/{i}.flac").into(), ..Default::default() });
+        let lib = Library::from_tracks(tracks.collect());
+        for _ in 0..20 {
+            let mut queue = Queue::default();
+            queue.restore(lib.ixs().collect(), Some(19));
+            (queue.shuffle, queue.repeat) = (true, Repeat::All);
+            let mut pb = Playback::new(FakeOutput::default(), queue);
+            let planned = pb.queue.clone().next(false).unwrap();
+            pb.transition = Some(Transition::Gapless(planned));
+            pb.on_gapless_advance();
+            assert_eq!((pb.queue.pos, pb.queue.current()), (Some(0), Some(planned)));
+        }
+    }
+
+    #[test]
+    fn crossfade_follows_playback_speed() {
+        let lib = library();
+        let mut pb = playing(&lib, &["a1", "b1"], 0);
+        pb.output.duration = Some(Duration::from_secs(60));
+        pb.output.position = Duration::from_secs(52);
+        assert!(pb.plan_transition(&lib, &cfg(5.0)).is_empty(), "em 1×, faltam 8 s para um fade de 5 s");
+        let events = pb.plan_transition(&lib, &PlaybackConfig { speed: 2.0, ..cfg(5.0) });
+        assert_eq!(events.len(), 1, "em 2×, o fade consome 10 s da faixa");
     }
 
     /// Reprodução tocando `first`, com a fila `order`.

@@ -30,6 +30,7 @@ Player de música universal para **macOS, Windows e Linux**, feito em **Rust + [
 - Busca instantânea sem acentos ("cancao" encontra "Canção"); Enter toca o primeiro resultado
 - Ordenação por título, artista, álbum, reproduções e duração
 - Arrastar e soltar pastas/arquivos na janela
+- **Abrir com** (macOS): o Aurora pode ser o player padrão de arquivos de áudio (no Finder: *Obter Informações → Abrir com → Alterar Tudo*); o arquivo toca na hora, sem entrar na biblioteca
 - **Seleção múltipla** (⌘/Ctrl+clique, Shift+clique, ⌘/Ctrl+A, setas) e ações em lote
 - **Letras e capas da internet** quando faltam (LRCLIB, iTunes, MusicBrainz/Cover Art Archive), com cache e opção para desligar
 
@@ -65,6 +66,7 @@ Player de música universal para **macOS, Windows e Linux**, feito em **Rust + [
 | Biblioteca / Tocando agora / Fila | `⌘1` / `⌘2` / `⌘3` |
 | Adicionar pasta | `⌘O` |
 | Voltar / fechar painéis | `Esc` |
+| Ocultar / minimizar / fechar janela (macOS) | `⌘H` / `⌘M` / `⌘W` |
 
 ## Instalação
 

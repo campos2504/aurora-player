@@ -9,6 +9,8 @@ mod dnd;
 mod folder_view;
 mod image_lru;
 mod input;
+#[cfg(target_os = "macos")]
+pub(crate) mod menus;
 mod metrics;
 mod now_playing;
 mod online;
@@ -30,7 +32,7 @@ mod view;
 mod watch;
 mod widgets;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::atomic::Ordering;
@@ -278,6 +280,8 @@ impl Aurora {
 
         let focus = cx.focus_handle();
         window.focus(&focus, cx);
+        // O campo focado saiu da tela: sem devolver o foco, nenhum atalho funcionaria até um clique.
+        cx.on_focus_lost(window, |app, window, cx| window.focus(&app.focus, cx)).detach();
         let accent = accent_from_rgb(None);
         let search_input = cx.new(|cx| {
             TextInput::new("Buscar músicas, artistas, álbuns…", InputStyle::from_theme(&Theme::new(accent)), cx)
@@ -340,13 +344,12 @@ impl Aurora {
             app.notify_toast(msg);
         }
         cx.on_app_quit(|app, _| {
-            app.flush_pending_tag_writes();
-            app.persist();
-            app.store.flush_cache_save();
-            crate::fsutil::flush();
+            app.save_before_exit();
             async {}
         })
         .detach();
+        // Fechar a janela libera o Aurora antes de o app encerrar, e o aviso acima não chega.
+        cx.on_release(|app, _| app.save_before_exit()).detach();
 
         app.load_library_cache(cx);
         app.scrobble_init(cx);
@@ -369,7 +372,9 @@ impl Aurora {
                 let usable = ready || matches!(source, library_source::Source::Folders(_));
                 match lib {
                     // Uma varredura pedida enquanto o cache carregava já trouxe algo mais novo.
-                    Some(lib) if usable && app.store.library.tracks.is_empty() => app.replace_library(lib, false, cx),
+                    Some(lib) if usable && app.store.library.tracks.is_empty() => {
+                        app.replace_library(lib, &[], false, cx)
+                    }
                     _ => app.start_analysis(cx),
                 }
                 if ready {
@@ -484,15 +489,37 @@ impl Aurora {
         self.overlays.toast = Some((msg.into(), Instant::now()));
     }
 
+    /// Grava tudo o que está pendente e espera as gravações terminarem.
+    fn save_before_exit(&mut self) {
+        self.flush_pending_tag_writes();
+        self.persist();
+        self.store.flush_cache_save();
+        crate::fsutil::flush();
+    }
+
     fn persist(&mut self) {
+        let queue = &self.playback.queue;
         // Antes da biblioteca carregar a fila ainda está vazia: não apaga a fila salva.
-        let queue_pending = self.playback.queue.items.is_empty() && (self.store.scan.is_some() || self.store.loading);
-        if !queue_pending {
-            self.st.last_queue =
-                self.playback.queue.items.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
-            self.st.last_index = self.playback.queue.pos;
+        let queue_pending = queue.items.is_empty() && (self.store.scan.is_some() || self.store.loading);
+        // Arquivos avulsos não são restaurados: só com eles na fila, vale a última fila da biblioteca.
+        let only_loose = !queue.items.is_empty() && queue.items.iter().all(|i| i.is_loose());
+        if !queue_pending && !only_loose {
+            self.st.last_queue = queue
+                .items
+                .iter()
+                .filter(|i| !i.is_loose())
+                .filter_map(|&i| self.track(i).map(|t| t.path.clone()))
+                .collect();
+            // Com uma avulsa tocando no fim da fila, a posição fica na última faixa que sobra.
+            let last = self.st.last_queue.len().saturating_sub(1);
+            self.st.last_index =
+                queue.pos.map(|p| queue.items.iter().take(p).filter(|i| !i.is_loose()).count().min(last));
         }
-        self.st.last_position_ms = if self.playback.output.is_loaded() {
+        self.st.last_position_ms = if only_loose {
+            self.st.last_position_ms
+        } else if self.playback.current().is_some_and(TrackIx::is_loose) {
+            0
+        } else if self.playback.output.is_loaded() {
             self.position_ms()
         } else if self.store.loading {
             self.st.last_position_ms
@@ -634,7 +661,7 @@ impl Aurora {
     /// Recarrega a faixa em `pos` (tocando ou pausada) sem perder a contagem nas estatísticas
     /// (troca da saída de áudio ou do aparelho de transmissão).
     fn reload_track(&mut self, now: NowPlaying, pos: Duration, paused: bool, cx: &mut Context<Self>) {
-        self.start_track(now.track, pos, paused, cx);
+        self.keep_scrobble_progress(now.track, |app| app.start_track(now.track, pos, paused, cx));
         if let Some(n) = &mut self.playback.now
             && n.track == now.track
         {
@@ -666,7 +693,7 @@ impl Aurora {
         if self.st.dynamic_accent {
             self.target_accent = accent_from_rgb(track.accent);
         }
-        if playing {
+        if playing && !idx.is_loose() {
             self.st.push_recent(&track.path);
         }
         self.last_lyric_line = None;
@@ -762,6 +789,7 @@ impl Aurora {
         }
         if self.playback.should_restart() {
             self.playback.output.seek(Duration::ZERO);
+            self.sync_media_playback();
         } else if let Some(idx) = self.playback.queue.prev() {
             self.start_track(idx, Duration::ZERO, false, cx);
         }
@@ -852,7 +880,20 @@ impl Aurora {
         self.mark_dirty();
     }
 
+    /// Favoritos, playlists, avaliações e tags só valem para faixas da biblioteca. Avisa e
+    /// devolve `true` se alguma das faixas é um arquivo avulso.
+    pub(super) fn refuse_loose(&mut self, tracks: &[TrackIx]) -> bool {
+        let refused = tracks.iter().any(|t| t.is_loose());
+        if refused {
+            self.notify_toast("Arquivo aberto de fora: adicione-o à biblioteca primeiro");
+        }
+        refused
+    }
+
     pub fn toggle_favorite(&mut self, idx: TrackIx) {
+        if self.refuse_loose(&[idx]) {
+            return;
+        }
         if let Some(path) = self.track(idx).map(|t| t.path.clone()) {
             if !self.st.favorites.remove(&path) {
                 self.st.favorites.insert(path);
@@ -891,8 +932,7 @@ impl Aurora {
     // ───────────────────────────── fila ─────────────────────────────
 
     pub fn add_to_queue(&mut self, tracks: Vec<TrackIx>, next: bool) {
-        let len = self.store.library.tracks.len();
-        let tracks: Vec<TrackIx> = tracks.into_iter().filter(|i| i.index() < len).collect();
+        let tracks: Vec<TrackIx> = tracks.into_iter().filter(|&i| self.track(i).is_some()).collect();
         let n = tracks.len();
         if self.browse.page == Page::Queue {
             self.browse.selection.clear();
@@ -1047,6 +1087,9 @@ impl Aurora {
 
     /// Favorita todas; se todas já forem favoritas, desfavorita todas.
     pub fn toggle_favorites(&mut self, tracks: &[TrackIx]) {
+        if self.refuse_loose(tracks) {
+            return;
+        }
         let all = !tracks.is_empty() && tracks.iter().all(|&t| self.is_favorite(t));
         for &t in tracks {
             if self.is_favorite(t) == all {
@@ -1058,6 +1101,9 @@ impl Aurora {
     // ───────────────────────────── playlists ─────────────────────────────
 
     pub fn create_playlist(&mut self, name: String, tracks: Vec<TrackIx>, cx: &mut Context<Self>) {
+        if self.refuse_loose(&tracks) {
+            return;
+        }
         let name = if name.trim().is_empty() {
             format!("Playlist {}", self.st.playlists.len() + 1)
         } else {
@@ -1073,11 +1119,15 @@ impl Aurora {
     }
 
     pub fn add_to_playlist(&mut self, playlist: usize, tracks: &[TrackIx]) {
+        if self.refuse_loose(tracks) {
+            return;
+        }
         let paths: Vec<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
         if let Some(pl) = self.st.playlists.get_mut(playlist) {
             let mut added = 0;
+            let mut seen: HashSet<PathBuf> = pl.tracks.iter().cloned().collect();
             for p in paths {
-                if !pl.tracks.contains(&p) {
+                if seen.insert(p.clone()) {
                     pl.tracks.push(p);
                     added += 1;
                 }
@@ -1099,7 +1149,7 @@ impl Aurora {
     }
 
     pub fn remove_from_playlist_many(&mut self, playlist: usize, tracks: &[TrackIx]) {
-        let paths: Vec<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        let paths: HashSet<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
         if let Some(pl) = self.st.playlists.get_mut(playlist) {
             let before = pl.tracks.len();
             pl.tracks.retain(|p| !paths.contains(p));
@@ -1113,13 +1163,13 @@ impl Aurora {
 
     /// Arrastar e soltar numa playlist: `tracks` vão para a posição da faixa `target`.
     pub fn move_in_playlist_to(&mut self, playlist: usize, tracks: &[TrackIx], target: TrackIx) {
-        let paths: Vec<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
+        let paths: HashSet<PathBuf> = tracks.iter().filter_map(|&i| self.track(i).map(|t| t.path.clone())).collect();
         let Some(target) = self.track(target).map(|t| t.path.clone()) else { return };
         if let Some(pl) = self.st.playlists.get_mut(playlist)
             && let Some(to) = pl.tracks.iter().position(|p| *p == target)
         {
             let indices: Vec<usize> =
-                pl.tracks.iter().enumerate().filter(|(_, p)| paths.contains(p)).map(|(i, _)| i).collect();
+                pl.tracks.iter().enumerate().filter(|(_, p)| paths.contains(*p)).map(|(i, _)| i).collect();
             crate::queue::move_indices(&mut pl.tracks, &indices, to);
             self.invalidate_rows();
             self.mark_dirty();
@@ -1208,8 +1258,14 @@ impl Aurora {
                                 app.st.playlists.push(Playlist { name: name.clone(), tracks });
                                 app.notify_toast(format!("Playlist “{name}” importada"));
                                 // Arquivos fora da biblioteca entram nela para poderem tocar.
+                                let missing: Vec<PathBuf> =
+                                    missing.into_iter().filter(|p| library::is_audio(p) && p.is_file()).collect();
                                 if !missing.is_empty() {
-                                    app.st.folders.extend(missing);
+                                    for p in missing {
+                                        if !app.st.folders.iter().any(|f| p.starts_with(f)) {
+                                            app.st.folders.push(p);
+                                        }
+                                    }
                                     app.start_scan(cx);
                                 }
                             }
@@ -1261,6 +1317,47 @@ impl Aurora {
         cx.notify();
     }
 
+    /// Toca os arquivos que o sistema pediu para abrir, sem colocá-los na biblioteca.
+    fn open_requested_files(&mut self, cx: &mut Context<Self>) {
+        let requested = crate::open_files::take();
+        if requested.is_empty() {
+            return;
+        }
+        let files: Vec<PathBuf> = requested.iter().filter(|p| library::is_audio(p)).cloned().collect();
+        if files.is_empty() {
+            // O macOS trata .opus e .ogg como o mesmo tipo: sendo o padrão de um, o outro vem junto.
+            let opus = crate::formats::extension(&requested[0]).is_some_and(|e| e == "opus");
+            self.notify_toast(if opus {
+                "Arquivos Opus ainda não são suportados"
+            } else {
+                "Formato de arquivo não suportado"
+            });
+            cx.notify();
+            return;
+        }
+        let known: Vec<Option<TrackIx>> = files.iter().map(|p| self.store.library.ix_of(p)).collect();
+        // Ler tags e capa pode demorar (disco de rede): fora da thread da interface.
+        let task = cx.background_executor().spawn(async move {
+            let (covers, mut folder_covers) = (crate::paths::covers_dir(), HashMap::new());
+            files
+                .into_iter()
+                .zip(known)
+                .map(|(p, known)| match known {
+                    Some(_) => Track { path: p, ..Default::default() },
+                    None => library::read_track(&p, crate::fsutil::mtime_secs(&p), &covers, &mut folder_covers),
+                })
+                .collect::<Vec<_>>()
+        });
+        cx.spawn(async move |this, cx| {
+            let tracks = task.await;
+            let _ = this.update(cx, |app, cx| {
+                let items = tracks.into_iter().map(|t| app.store.library.add_loose(t)).collect();
+                app.play_list(items, 0, cx);
+            });
+        })
+        .detach();
+    }
+
     pub fn remove_folder(&mut self, i: usize, cx: &mut Context<Self>) {
         if i < self.st.folders.len() {
             self.st.folders.remove(i);
@@ -1277,6 +1374,11 @@ impl Aurora {
         let progress = self.store.begin_scan();
         let previous: HashMap<PathBuf, Track> =
             self.store.library.tracks.iter().map(|t| (t.path.clone(), t.clone())).collect();
+        // No aparelho (MediaStore) não há pastas para conferir: nada é dado como movido.
+        let roots = match &source {
+            library_source::Source::Folders(folders) => folders.clone(),
+            library_source::Source::Device(_) => Vec::new(),
+        };
         let task = cx.background_executor().spawn({
             let progress = progress.clone();
             async move {
@@ -1284,18 +1386,27 @@ impl Aurora {
                 if progress.cancel.load(Ordering::Relaxed) {
                     return None;
                 }
-                let lib = Library::from_tracks(tracks);
-                lib.save_cache();
-                Some(lib)
+                let (tracks, renames) = crate::watch::follow_moved(&previous, tracks, &roots);
+                Some((Library::from_tracks(tracks), renames))
             }
         });
         cx.spawn(async move |this, cx| {
-            let lib = task.await;
+            let scanned = task.await;
             let _ = this.update(cx, |app, cx| {
                 // `None` sem cancelamento: a fonte não pôde ser lida; a biblioteca atual fica.
                 if app.store.finish_scan(&progress) {
-                    match lib {
-                        Some(lib) => app.replace_library(lib, true, cx),
+                    match scanned {
+                        Some((lib, renames)) => {
+                            app.replace_library(lib, &renames, true, cx);
+                            // O cache é o que permite reconhecer um arquivo movido: só passa a ter
+                            // os caminhos novos depois que o estado (favoritos…) já os tem. Uma
+                            // varredura substituída por outra não o grava.
+                            if !renames.is_empty() {
+                                app.persist();
+                            }
+                            app.store.request_cache_save();
+                            app.store.flush_cache_save();
+                        }
                         None => cx.notify(),
                     }
                 }
@@ -1315,10 +1426,24 @@ impl Aurora {
         }
     }
 
-    fn replace_library(&mut self, lib: Library, announce: bool, cx: &mut Context<Self>) {
+    /// Troca a biblioteca; `renames` são os arquivos movidos (de, para), cujas estatísticas,
+    /// playlists e lugar na fila acompanham o caminho novo.
+    fn replace_library(
+        &mut self,
+        lib: Library,
+        renames: &[(PathBuf, PathBuf)],
+        announce: bool,
+        cx: &mut Context<Self>,
+    ) {
+        if !renames.is_empty() {
+            log::info!("{} arquivos movidos ou renomeados", renames.len());
+            // Antes de restaurar a fila salva, que também guarda caminhos.
+            crate::watch::migrate_state(&mut self.st, renames);
+            self.mark_dirty();
+        }
         let n = lib.tracks.len();
         let had_queue = !self.playback.queue.items.is_empty();
-        let remap = self.store.replace(lib);
+        let remap = self.store.replace(lib, renames);
         self.remap_tracks(&remap.tracks);
         if !had_queue && self.playback.queue.items.is_empty() {
             let restored: Vec<TrackIx> =
@@ -1344,6 +1469,12 @@ impl Aurora {
         {
             let pos = Duration::from_millis(self.st.last_position_ms);
             self.start_track(idx, pos, true, cx);
+        }
+        // A letra é guardada pelo caminho: a da faixa atual, se ela foi movida, é relida.
+        if let Some(path) = self.current_track().map(|t| t.path.clone())
+            && self.lyrics.as_ref().is_some_and(|(p, _)| *p != path)
+        {
+            self.load_lyrics(path, cx);
         }
         cx.notify();
     }
@@ -1422,6 +1553,7 @@ impl Aurora {
     /// Chamado ~30 vezes por segundo: reprodução, teclas de mídia, estatísticas, animações
     /// e gravações pendentes.
     fn tick(&mut self, cx: &mut Context<Self>) {
+        self.open_requested_files(cx);
         let mut changed = self.cast_tick(cx);
         changed |= self.output_tick(cx);
         changed |= self.tick_playback(cx);
@@ -1525,6 +1657,10 @@ impl Aurora {
             && (pos > 30_000 || (duration > 0 && pos * 2 > duration))
         {
             now.counted = true;
+            // As estatísticas são das faixas da biblioteca.
+            if now.track.is_loose() {
+                return;
+            }
             let path = self.store.library.tracks[now.track].path.clone();
             self.st.last_played.insert(path.clone(), crate::smart::now_secs());
             *self.st.play_counts.entry(path).or_insert(0) += 1;
@@ -1535,7 +1671,8 @@ impl Aurora {
     /// Espectro, capas novas, transição da cor de destaque e aviso que expira.
     fn tick_visuals(&mut self, playing: bool) -> bool {
         let mut changed = false;
-        if self.browse.page == Page::NowPlaying || self.playback.output.is_loaded() {
+        // Depois de parar, continua até as barras zerarem: o `tick` redesenha enquanto há pico.
+        if self.browse.page == Page::NowPlaying || self.playback.output.is_loaded() || self.spectrum.peak > 0.001 {
             self.spectrum.update(&self.playback.output.analyzer, playing);
         }
         let thumbs = crate::thumbs::generation();
@@ -1547,9 +1684,12 @@ impl Aurora {
             self.accent = lerp_hsla(self.accent, self.target_accent, 0.08);
             changed = true;
         }
-        if self.overlays.toast.as_ref().is_some_and(|(_, at)| at.elapsed() > Duration::from_secs(4)) {
-            self.overlays.toast = None;
+        if let Some((_, at)) = &self.overlays.toast {
+            // O aviso aparece aos poucos: precisa de redesenho mesmo com tudo parado.
             changed = true;
+            if at.elapsed() > Duration::from_secs(4) {
+                self.overlays.toast = None;
+            }
         }
         changed
     }

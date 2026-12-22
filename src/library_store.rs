@@ -108,9 +108,17 @@ impl Default for LibraryStore {
 }
 
 impl LibraryStore {
-    /// Troca pela biblioteca nova e devolve como converter os índices antigos.
-    pub fn replace(&mut self, new: Library) -> Remap {
-        let remap = Remap::between(&self.library, &new);
+    /// Troca pela biblioteca nova e devolve como converter os índices antigos. As faixas de
+    /// `renames` (de, para) são seguidas até o caminho novo.
+    pub fn replace(&mut self, mut new: Library, renames: &[(PathBuf, PathBuf)]) -> Remap {
+        let mut remap = Remap::between(&self.library, &new);
+        if !renames.is_empty() {
+            let moved: HashMap<&PathBuf, &PathBuf> = renames.iter().map(|(from, to)| (from, to)).collect();
+            let old_paths: Vec<PathBuf> = self.library.tracks.iter().map(|t| t.path.clone()).collect();
+            let follow = |p: &PathBuf| moved.get(p).map_or(p, |to| *to).clone();
+            remap.tracks = TrackRemap::from_paths(&old_paths, &self.library.loose, &new, follow);
+        }
+        new.loose = std::mem::take(&mut self.library.loose);
         self.library = new;
         remap
     }
@@ -267,20 +275,26 @@ mod tests {
     #[test]
     fn replace_maps_tracks_and_groups() {
         let mut store = LibraryStore::default();
-        store.replace(Library::from_tracks(vec![
-            track("/m/a/1.mp3", "A", "Ana", "Rock"),
-            track("/m/b/1.mp3", "B", "Bia", "Jazz"),
-        ]));
+        store.replace(
+            Library::from_tracks(vec![
+                track("/m/a/1.mp3", "A", "Ana", "Rock"),
+                track("/m/b/1.mp3", "B", "Bia", "Jazz"),
+            ]),
+            &[],
+        );
         let old_b = store.library.ix_of(std::path::Path::new("/m/b/1.mp3")).unwrap();
         let old_album_b = store.library.albums.iter().position(|a| a.title == "B").unwrap();
         let old_jazz = store.library.genres.iter().position(|g| g.name == "Jazz").unwrap();
         let old_ana = store.library.artists.iter().position(|a| a.name == "Ana").unwrap();
 
         // Biblioteca nova: entra um álbum antes de todos e sai o álbum "A".
-        let remap = store.replace(Library::from_tracks(vec![
-            track("/m/0/1.mp3", "0", "Aaron", "Blues"),
-            track("/m/b/1.mp3", "B", "Bia", "Jazz"),
-        ]));
+        let remap = store.replace(
+            Library::from_tracks(vec![
+                track("/m/0/1.mp3", "0", "Aaron", "Blues"),
+                track("/m/b/1.mp3", "B", "Bia", "Jazz"),
+            ]),
+            &[],
+        );
         let lib = &store.library;
         let new_b = remap.tracks.get(old_b).unwrap();
         assert_eq!(lib.tracks[new_b].path, PathBuf::from("/m/b/1.mp3"));
@@ -289,6 +303,23 @@ mod tests {
         assert_eq!(remap.artist(old_ana), None, "artista que saiu da biblioteca");
         assert_eq!(remap.album(99), None);
         assert_eq!(remap.tracks.get(TrackIx::new(99)), None);
+    }
+
+    #[test]
+    fn replace_follows_renamed_and_keeps_loose_tracks() {
+        let mut store = LibraryStore::default();
+        store.replace(Library::from_tracks(vec![track("/m/a.mp3", "A", "Ana", "Rock")]), &[]);
+        let loose = store.library.add_loose(track("/fora/x.mp3", "X", "Xis", "Rock"));
+        let renames = [(PathBuf::from("/m/a.mp3"), PathBuf::from("/m/novo/a.mp3"))];
+        let new = Library::from_tracks(vec![
+            track("/m/0.mp3", "0", "Aaron", "Blues"),
+            track("/m/novo/a.mp3", "A", "Ana", "Rock"),
+        ]);
+        let remap = store.replace(new, &renames);
+        let moved = remap.tracks.get(TrackIx::new(0)).unwrap();
+        assert_eq!(store.library.tracks[moved].path, renames[0].1);
+        assert_eq!(remap.tracks.get(loose), Some(loose));
+        assert_eq!(store.library.get(loose).unwrap().path, PathBuf::from("/fora/x.mp3"));
     }
 
     #[test]
@@ -314,12 +345,12 @@ mod tests {
         let mut store = LibraryStore::default();
         let mut tagged = track("/m/t.mp3", "A", "Ana", "Rock");
         tagged.replay_gain_db = Some(-3.0);
-        store.replace(Library::from_tracks(vec![tagged]));
+        store.replace(Library::from_tracks(vec![tagged]), &[]);
         assert!(store.start_analysis().is_none(), "faixa com ReplayGain não precisa de medição");
         assert!(store.library.tracks[0].analyzed);
 
         // Arquivo inexistente: o trabalhador devolve "sem medição" e a faixa conta como analisada.
-        store.replace(Library::from_tracks(vec![track("/não/existe.mp3", "A", "Ana", "Rock")]));
+        store.replace(Library::from_tracks(vec![track("/não/existe.mp3", "A", "Ana", "Rock")]), &[]);
         let job = store.start_analysis().expect("uma faixa a medir");
         assert_eq!((job.total, store.analysis), (1, Some((0, 1))));
         let results: Vec<_> = job.results.iter().collect();

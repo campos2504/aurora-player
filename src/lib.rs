@@ -18,6 +18,7 @@ pub mod loudness;
 pub mod lyrics;
 pub mod media;
 pub mod online;
+pub mod open_files;
 pub mod output;
 pub mod paths;
 pub mod playback;
@@ -57,12 +58,18 @@ fn init_logging() {
 #[cfg(not(target_os = "android"))]
 pub fn run() {
     init_logging();
-    gpui_platform::application().with_assets(assets::Assets).run(start);
+    let app = gpui_platform::application().with_assets(assets::Assets);
+    // Antes do `run`: ao abrir o app por um arquivo, o macOS o entrega antes de a janela existir.
+    app.on_open_urls(open_files::push_urls);
+    app.run(start);
 }
 
 /// Atalhos + janela principal; compartilhado entre o desktop e o host mobile (`android/`).
 pub fn start(cx: &mut App) {
     ui::bind_keys(cx);
+    // Depois dos atalhos: os itens do menu copiam as teclas já registradas.
+    #[cfg(target_os = "macos")]
+    ui::menus::init(cx);
     cx.on_window_closed(|cx, _| {
         if cx.windows().is_empty() {
             cx.quit();

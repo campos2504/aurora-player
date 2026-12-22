@@ -31,11 +31,20 @@ pub struct ScrobbleSettings {
     pub lastfm_user: Option<String>,
     /// API key do Last.fm informada pelo usuário (substitui a embutida na compilação).
     pub lastfm_api_key: String,
+    /// Dono da fila de cada serviço guardada ao desconectar para reconectar (sessão recusada):
+    /// salvo com ela em disco, para os pendentes nunca irem para outra conta.
+    pub kept_for: [Option<String>; 2],
 }
 
 impl Default for ScrobbleSettings {
     fn default() -> Self {
-        Self { now_playing: true, listenbrainz_user: None, lastfm_user: None, lastfm_api_key: String::new() }
+        Self {
+            now_playing: true,
+            listenbrainz_user: None,
+            lastfm_user: None,
+            lastfm_api_key: String::new(),
+            kept_for: [None, None],
+        }
     }
 }
 

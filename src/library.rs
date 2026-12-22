@@ -166,7 +166,19 @@ impl Track {
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash, PartialOrd, Ord)]
 pub struct TrackIx(u32);
 
+/// Bit que marca o índice de uma faixa avulsa ([`Library::loose`]).
+const LOOSE_BIT: u32 = 1 << 31;
+
 impl TrackIx {
+    fn loose(i: usize) -> Self {
+        TrackIx(i as u32 | LOOSE_BIT)
+    }
+
+    /// Faixa aberta de fora da biblioteca: não está em [`Library::tracks`] (use [`Library::get`]).
+    pub fn is_loose(self) -> bool {
+        self.0 & LOOSE_BIT != 0
+    }
+
     pub fn new(i: usize) -> Self {
         TrackIx(i as u32)
     }
@@ -190,19 +202,35 @@ impl std::ops::IndexMut<TrackIx> for Vec<Track> {
 }
 
 /// Conversão de índices de faixas de uma biblioteca antiga para a nova
-/// (`None` para faixas que não existem mais).
+/// (`None` para faixas que não existem mais). As avulsas viram faixas da biblioteca se o
+/// arquivo passou a fazer parte dela; senão, mantêm o índice.
 #[derive(Clone, Debug, Default)]
-pub struct TrackRemap(Vec<Option<TrackIx>>);
+pub struct TrackRemap {
+    tracks: Vec<Option<TrackIx>>,
+    loose: Vec<Option<TrackIx>>,
+}
 
 impl TrackRemap {
     /// Pelos caminhos das faixas antigas (`old_paths[i]` é a faixa `i`), já traduzidos por `follow`
     /// (renomeações).
-    pub fn from_paths(old_paths: &[PathBuf], new: &Library, follow: impl Fn(&PathBuf) -> PathBuf) -> Self {
-        TrackRemap(old_paths.iter().map(|p| new.ix_of(&follow(p))).collect())
+    pub fn from_paths(
+        old_paths: &[PathBuf],
+        loose: &[Track],
+        new: &Library,
+        follow: impl Fn(&PathBuf) -> PathBuf,
+    ) -> Self {
+        TrackRemap {
+            tracks: old_paths.iter().map(|p| new.ix_of(&follow(p))).collect(),
+            loose: loose.iter().map(|t| new.ix_of(&t.path)).collect(),
+        }
     }
 
     pub fn get(&self, old: TrackIx) -> Option<TrackIx> {
-        self.0.get(old.index()).copied().flatten()
+        if old.is_loose() {
+            let i = (old.0 & !LOOSE_BIT) as usize;
+            return Some(self.loose.get(i).copied().flatten().unwrap_or(old));
+        }
+        self.tracks.get(old.index()).copied().flatten()
     }
 }
 
@@ -234,6 +262,10 @@ pub struct Library {
     pub by_path: HashMap<PathBuf, TrackIx>,
     /// Árvore de pastas; o primeiro nó é a raiz.
     pub folders: Vec<crate::folders::FolderNode>,
+    /// Faixas abertas pelo sistema ("Abrir com") que não são da biblioteca: tocam e entram na
+    /// fila, mas ficam fora das listas, dos índices e do cache. Só cresce durante a sessão,
+    /// para os índices continuarem válidos.
+    pub loose: Vec<Track>,
 }
 
 /// Artistas ou gêneros em montagem: nome, faixas, álbuns (chaves) e capa.
@@ -369,7 +401,28 @@ impl Library {
     }
 
     pub fn get(&self, ix: TrackIx) -> Option<&Track> {
+        if ix.is_loose() {
+            return self.loose.get((ix.0 & !LOOSE_BIT) as usize);
+        }
         self.tracks.get(ix.index())
+    }
+
+    /// Registra um arquivo aberto de fora. Se ele já é da biblioteca, devolve a faixa dela.
+    pub fn add_loose(&mut self, track: Track) -> TrackIx {
+        if let Some(ix) = self.ix_of(&track.path) {
+            return ix;
+        }
+        let i = match self.loose.iter().position(|t| t.path == track.path) {
+            Some(i) => {
+                self.loose[i] = track;
+                i
+            }
+            None => {
+                self.loose.push(track);
+                self.loose.len() - 1
+            }
+        };
+        TrackIx::loose(i)
     }
 
     /// Todos os índices de faixas, em ordem.
@@ -383,7 +436,10 @@ impl Library {
 
     /// Tabela que converte índices da biblioteca `old` para esta, pelo caminho do arquivo.
     pub fn remap_from(&self, old: &Library) -> TrackRemap {
-        TrackRemap(old.tracks.iter().map(|t| self.ix_of(&t.path)).collect())
+        TrackRemap {
+            tracks: old.tracks.iter().map(|t| self.ix_of(&t.path)).collect(),
+            loose: old.loose.iter().map(|t| self.ix_of(&t.path)).collect(),
+        }
     }
 
     pub fn total_duration_ms(&self) -> u64 {
@@ -472,18 +528,47 @@ pub struct ScanProgress {
     pub cancel: AtomicBool,
 }
 
+/// A raiz não pode ser lida agora (disco desconectado, sem permissão), o que não quer dizer que
+/// as músicas foram apagadas. Um arquivo avulso só conta como ausente se a pasta dele também sumiu.
+pub fn root_unavailable(root: &Path) -> bool {
+    if is_audio(root) && !root.is_dir() {
+        return !root.exists() && !root.parent().is_some_and(Path::exists);
+    }
+    fs::read_dir(root).is_err()
+}
+
 /// Varre as pastas reaproveitando faixas já conhecidas que não mudaram (pela data de modificação).
 pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: Arc<ScanProgress>) -> Vec<Track> {
     let mut files = Vec::new();
     let mut cue_files = Vec::new();
+    // O que não deu para ler: as faixas conhecidas dali continuam na biblioteca.
+    let mut unreadable: Vec<PathBuf> = Vec::new();
     for folder in folders {
+        if root_unavailable(folder) {
+            log::warn!("{} indisponível: mantendo as faixas conhecidas", folder.display());
+            unreadable.push(folder.clone());
+            continue;
+        }
         if folder.is_file() {
             if is_audio(folder) {
                 files.push(folder.clone());
             }
             continue;
         }
-        for entry in walkdir::WalkDir::new(folder).follow_links(true).into_iter().filter_map(|e| e.ok()) {
+        for entry in walkdir::WalkDir::new(folder).follow_links(true) {
+            let entry = match entry {
+                Ok(entry) => entry,
+                Err(err) => {
+                    // Link quebrado ou pasta apagada no meio da varredura: sumiu de verdade.
+                    if let (Some(path), Some(io)) = (err.path(), err.io_error())
+                        && io.kind() != std::io::ErrorKind::NotFound
+                    {
+                        log::warn!("não foi possível ler {}: {io}", path.display());
+                        unreadable.push(path.to_path_buf());
+                    }
+                    continue;
+                }
+            };
             if progress.cancel.load(Ordering::Relaxed) {
                 return Vec::new();
             }
@@ -541,6 +626,13 @@ pub fn scan(folders: &[PathBuf], previous: &HashMap<PathBuf, Track>, progress: A
         }
         out.push(track);
         progress.done.fetch_add(1, Ordering::Relaxed);
+    }
+    if !unreadable.is_empty() {
+        let found: std::collections::HashSet<PathBuf> = out.iter().map(|t| t.path.clone()).collect();
+        let kept = previous
+            .values()
+            .filter(|t| !found.contains(&t.path) && unreadable.iter().any(|p| t.file_path().starts_with(p)));
+        out.extend(kept.cloned());
     }
     out
 }
@@ -756,7 +848,7 @@ mod tests {
         assert_eq!(map.get(TrackIx::new(99)), None);
         // Renomeada: segue o caminho novo.
         let old_paths: Vec<PathBuf> = old.tracks.iter().map(|t| t.path.clone()).collect();
-        let renamed = TrackRemap::from_paths(&old_paths, &new, |p| {
+        let renamed = TrackRemap::from_paths(&old_paths, &[], &new, |p| {
             if p == &PathBuf::from("/b") { PathBuf::from("/0") } else { p.clone() }
         });
         let b = old.ix_of(Path::new("/b")).unwrap();
@@ -814,6 +906,54 @@ mod tests {
         let lib = Library::from_tracks(vec![mk("b1", 2, 1), mk("a2", 1, 2), mk("a1", 1, 1), mk("b2", 2, 2)]);
         let titles: Vec<&str> = lib.albums[0].tracks.iter().map(|&i| lib.tracks[i].title.as_str()).collect();
         assert_eq!(titles, vec!["a1", "a2", "b1", "b2"]);
+    }
+
+    #[test]
+    fn scan_keeps_tracks_of_a_missing_folder() {
+        let dir = std::env::temp_dir().join(format!("aurora-missing-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&dir);
+        let (disk, local) = (dir.join("disco"), dir.join("local"));
+        fs::create_dir_all(&disk).unwrap();
+        fs::create_dir_all(&local).unwrap();
+        for f in [disk.join("a.mp3"), local.join("b.mp3"), local.join("c.mp3")] {
+            fs::write(f, b"x").unwrap();
+        }
+        let folders = vec![disk.clone(), local.clone()];
+        let first = scan(&folders, &HashMap::new(), Arc::new(ScanProgress::default()));
+        assert_eq!(first.len(), 3);
+        let previous: HashMap<PathBuf, Track> = first.into_iter().map(|t| (t.path.clone(), t)).collect();
+
+        // O disco sumiu (as faixas ficam); um arquivo apagado numa pasta acessível sai.
+        fs::remove_dir_all(&disk).unwrap();
+        fs::remove_file(local.join("c.mp3")).unwrap();
+        let mut second: Vec<PathBuf> =
+            scan(&folders, &previous, Arc::new(ScanProgress::default())).into_iter().map(|t| t.path).collect();
+        second.sort();
+        assert_eq!(second, vec![disk.join("a.mp3"), local.join("b.mp3")]);
+        let _ = fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn loose_tracks_stay_out_of_the_library() {
+        let mut old = Library::from_tracks(vec![comp_track("/m", "a", "A", "X", 1)]);
+        let known = old.tracks[0].path.clone();
+        // Um arquivo que já é da biblioteca usa a faixa dela.
+        assert_eq!(old.add_loose(Track { path: known.clone(), ..Default::default() }), TrackIx::new(0));
+        assert!(old.loose.is_empty());
+
+        let kept = old.add_loose(comp_track("/fora", "x", "B", "Y", 1));
+        let joined = old.add_loose(comp_track("/fora", "y", "B", "Y", 2));
+        assert!(kept.is_loose() && joined.is_loose());
+        assert_eq!(old.add_loose(comp_track("/fora", "x", "B", "Y", 1)), kept, "reabrir não duplica");
+        assert_eq!(old.get(kept).unwrap().title, "x");
+        assert_eq!((old.ixs().len(), old.albums.len()), (1, 1));
+
+        // Biblioteca nova: "y" passou a fazer parte dela e "x" continua avulsa.
+        let new = Library::from_tracks(vec![comp_track("/fora", "y", "B", "Y", 2)]);
+        let map = new.remap_from(&old);
+        assert_eq!(map.get(kept), Some(kept));
+        assert_eq!(map.get(joined), Some(TrackIx::new(0)));
+        assert_eq!(map.get(TrackIx::new(0)), None);
     }
 
     #[test]

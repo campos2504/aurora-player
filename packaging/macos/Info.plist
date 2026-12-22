@@ -17,5 +17,157 @@
   <key>LSApplicationCategoryType</key><string>public.app-category.music</string>
   <key>NSHighResolutionCapable</key><true/>
   <key>NSSupportsAutomaticGraphicsSwitching</key><true/>
+  <!-- Formatos de `library::AUDIO_EXTENSIONS` (menos .mp4, que o macOS trata como vídeo).
+       Alternate: aparece em "Abrir com" sem tomar o lugar do player padrão ao instalar. -->
+  <key>CFBundleDocumentTypes</key>
+  <array>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio MP3</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.mp3</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio FLAC</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>org.xiph.flac</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio Ogg</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>org.xiph.ogg-audio</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio MPEG-4</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>com.apple.m4a-audio</string><string>public.mpeg-4-audio</string><string>com.apple.protected-mpeg-4-audio-b</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio AAC</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.aac-audio</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio WAV</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>com.microsoft.waveform-audio</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio AIFF</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>public.aiff-audio</string><string>public.aifc-audio</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio CAF</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>com.apple.coreaudio-format</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio Matroska</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>org.matroska.mka</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio DSD</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>dev.aurora.dsf</string><string>dev.aurora.dff</string></array>
+    </dict>
+    <dict>
+      <key>CFBundleTypeName</key><string>Áudio ALAC</string>
+      <key>CFBundleTypeRole</key><string>Viewer</string>
+      <key>LSHandlerRank</key><string>Alternate</string>
+      <key>LSItemContentTypes</key>
+      <array><string>dev.aurora.alac</string></array>
+    </dict>
+  </array>
+  <!-- Tipos que o macOS (ou uma versão antiga dele) não conhece. -->
+  <key>UTImportedTypeDeclarations</key>
+  <array>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.xiph.flac</string>
+      <key>UTTypeDescription</key><string>Áudio FLAC</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.audio</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>flac</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.xiph.ogg-audio</string>
+      <key>UTTypeDescription</key><string>Áudio Ogg</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.audio</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>ogg</string><string>oga</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>org.matroska.mka</string>
+      <key>UTTypeDescription</key><string>Áudio Matroska</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.audio</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>mka</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dev.aurora.dsf</string>
+      <key>UTTypeDescription</key><string>Áudio DSD (DSF)</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.audio</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>dsf</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dev.aurora.dff</string>
+      <key>UTTypeDescription</key><string>Áudio DSD (DSDIFF)</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.audio</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>dff</string></array>
+      </dict>
+    </dict>
+    <dict>
+      <key>UTTypeIdentifier</key><string>dev.aurora.alac</string>
+      <key>UTTypeDescription</key><string>Áudio Apple Lossless</string>
+      <key>UTTypeConformsTo</key>
+      <array><string>public.audio</string></array>
+      <key>UTTypeTagSpecification</key>
+      <dict>
+        <key>public.filename-extension</key>
+        <array><string>alac</string></array>
+      </dict>
+    </dict>
+  </array>
 </dict>
 </plist>
